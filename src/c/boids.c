@@ -18,6 +18,22 @@ static double clamp(double x, double low, double high)
 }
 
 /*
+    How big do things look at this depth? 1 is life size, right at the screen
+ */
+double perspective(double depth)
+{
+    return CAMERA_DISTANCE / (CAMERA_DISTANCE + WORLD_DEPTH - depth);
+}
+
+/*
+    How far past the edges of the screen can be seen at this depth?
+ */
+static double sideRoom(double size, double depth)
+{
+    return size / 2 * (1 / perspective(depth) - 1);
+}
+
+/*
     Fill a trail with a single point, so it starts with no length
  */
 static void resetTrail(Vector3D* trail, Vector3D position)
@@ -87,8 +103,8 @@ int initFlock(Flock* flock, int count, double width)
  */
 void resizeFlock(Flock* flock, double width)
 {
-    int columns = (int)(width / VISIBLE_RANGE) + 1;
-    int rows = (int)(WORLD_HEIGHT / VISIBLE_RANGE) + 1;
+    int columns = (int)(width / perspective(0) / VISIBLE_RANGE) + 1;
+    int rows = (int)(WORLD_HEIGHT / perspective(0) / VISIBLE_RANGE) + 1;
     int* cells = realloc(flock->cells, columns * rows * sizeof(int));
     if (!cells)
         return; // keep the old size
@@ -109,12 +125,12 @@ void freeFlock(Flock* flock)
 
 static int cellColumn(Flock* flock, double x)
 {
-    return (int)clamp(x / VISIBLE_RANGE, 0, flock->columns - 1);
+    return (int)clamp((x + sideRoom(flock->width, 0)) / VISIBLE_RANGE, 0, flock->columns - 1);
 }
 
 static int cellRow(Flock* flock, double y)
 {
-    return (int)clamp(y / VISIBLE_RANGE, 0, flock->rows - 1);
+    return (int)clamp((y + sideRoom(WORLD_HEIGHT, 0)) / VISIBLE_RANGE, 0, flock->rows - 1);
 }
 
 /*
@@ -139,18 +155,16 @@ static void fillGrid(Flock* flock)
 static void avoidEdges(Boid* boid, double width, double ticks)
 {
     double turn = TURN_FACTOR * ticks;
-    if (boid->position.x < MARGIN)
+    double sideX = sideRoom(width, boid->position.z);
+    double sideY = sideRoom(WORLD_HEIGHT, boid->position.z);
+    if (boid->position.x < MARGIN - sideX)
         boid->velocity.x += turn;
-    if (boid->position.x > width - MARGIN)
+    if (boid->position.x > width - MARGIN + sideX)
         boid->velocity.x -= turn;
-    if (boid->position.y < MARGIN)
+    if (boid->position.y < MARGIN - sideY)
         boid->velocity.y += turn;
-    if (boid->position.y > WORLD_HEIGHT - MARGIN)
+    if (boid->position.y > WORLD_HEIGHT - MARGIN + sideY)
         boid->velocity.y -= turn;
-    if (boid->position.z < DEPTH_MARGIN)
-        boid->velocity.z += FLUTTER_FACTOR * ticks;
-    if (boid->position.z > WORLD_DEPTH - DEPTH_MARGIN)
-        boid->velocity.z -= FLUTTER_FACTOR * ticks;
 }
 
 /*
@@ -179,9 +193,11 @@ static void constrainSpeed(Boid* boid)
  */
 static void constrainPosition(Boid* boid, double width)
 {
-    boid->position.x = clamp(boid->position.x, 0, width);
-    boid->position.y = clamp(boid->position.y, 0, WORLD_HEIGHT);
     boid->position.z = clamp(boid->position.z, 0, WORLD_DEPTH);
+    double sideX = sideRoom(width, boid->position.z);
+    double sideY = sideRoom(WORLD_HEIGHT, boid->position.z);
+    boid->position.x = clamp(boid->position.x, -sideX, width + sideX);
+    boid->position.y = clamp(boid->position.y, -sideY, WORLD_HEIGHT + sideY);
 }
 
 /*
@@ -190,7 +206,6 @@ static void constrainPosition(Boid* boid, double width)
 static void flyWithFlock(Flock* flock, Boid* boid, double ticks)
 {
     Vector3D closeness, avgPosition, avgVelocity;
-    double hueX = 0, hueY = 0;
     int neighbors = 0;
     zero(&closeness);
     zero(&avgPosition);
@@ -219,8 +234,6 @@ static void flyWithFlock(Flock* flock, Boid* boid, double ticks)
                     continue;
                 avgPosition = add(avgPosition, other->position);
                 avgVelocity = add(avgVelocity, other->velocity);
-                hueX += other->hueX;
-                hueY += other->hueY;
                 neighbors++;
             }
         }
@@ -233,13 +246,12 @@ static void flyWithFlock(Flock* flock, Boid* boid, double ticks)
         avgVelocity = multiply(avgVelocity, 1.0 / neighbors);
         boid->velocity = add(boid->velocity, multiply(sub(avgVelocity, boid->velocity), MATCHING_FACTOR * ticks));
         boid->velocity = add(boid->velocity, multiply(sub(avgPosition, boid->position), CENTERING_FACTOR * ticks));
-        boid->hueX += (hueX / neighbors - boid->hueX) * HUE_FLOCK_FACTOR * ticks;
-        boid->hueY += (hueY / neighbors - boid->hueY) * HUE_FLOCK_FACTOR * ticks;
-    }
+        }
 
     double speed = hypot(boid->velocity.x, boid->velocity.y) + 1e-6;
-    boid->hueX += (boid->velocity.x / speed - boid->hueX) * HUE_HEADING_FACTOR * ticks;
-    boid->hueY += (boid->velocity.y / speed - boid->hueY) * HUE_HEADING_FACTOR * ticks;
+    double blend = 1 - pow(1 - HUE_FACTOR, ticks);
+    boid->hueX += (boid->velocity.x / speed - boid->hueX) * blend;
+    boid->hueY += (boid->velocity.y / speed - boid->hueY) * blend;
 }
 
 /*
@@ -254,6 +266,18 @@ static void flutter(Boid* boid, double ticks)
 }
 
 /*
+    Swoop towards and away from the screen, each group in its own time
+ */
+static void swoop(Flock* flock, Boid* boid, double ticks)
+{
+    double phase = boid->group * 2.4; // spreads the groups out evenly enough
+    double period = SWOOP_PERIOD * (1 + 0.13 * boid->group);
+    double target = WORLD_DEPTH * (0.5 + 0.42 * sin(TWO_PI * flock->time / period + phase));
+    boid->velocity.z += (target - boid->position.z) * SWOOP_FACTOR * ticks;
+    boid->velocity.z -= boid->velocity.z * SWOOP_DAMPING * ticks;
+}
+
+/*
     Flee from the predator, harder the closer it is
  */
 static void fleePredator(Boid* boid, Predator* predator, double ticks)
@@ -263,12 +287,14 @@ static void fleePredator(Boid* boid, Predator* predator, double ticks)
     {
         double dx = boid->position.x - predator->position.x;
         double dy = boid->position.y - predator->position.y;
-        double dist = hypot(dx, dy) + 1e-6;
+        double dz = boid->position.z - predator->position.z;
+        double dist = sqrt(dx * dx + dy * dy + dz * dz) + 1e-6;
         if (dist < PREDATOR_RANGE)
         {
             fear = 1 - dist / PREDATOR_RANGE;
             boid->velocity.x += dx / dist * fear * PREDATOR_FACTOR * ticks;
             boid->velocity.y += dy / dist * fear * PREDATOR_FACTOR * ticks;
+            boid->velocity.z += dz / dist * fear * PREDATOR_FACTOR * ticks;
         }
     }
     if (fear > boid->panic)
@@ -302,35 +328,42 @@ static void updatePredator(Flock* flock, double seconds, double ticks)
 
     if (predator->timer > 0)
     {
-        double best = INFINITY, dx = 0, dy = 0;
+        double best = INFINITY, dx = 0, dy = 0, dz = 0;
         for (int i = 0; i < flock->count; i++)
         {
             double x = flock->boids[i].position.x - predator->position.x;
             double y = flock->boids[i].position.y - predator->position.y;
-            if (x * x + y * y < best)
+            double z = flock->boids[i].position.z - predator->position.z;
+            if (x * x + y * y + z * z < best)
             {
-                best = x * x + y * y;
+                best = x * x + y * y + z * z;
                 dx = x;
                 dy = y;
+                dz = z;
             }
         }
-        double dist = sqrt(dx * dx + dy * dy) + 1e-6;
+        double dist = sqrt(dx * dx + dy * dy + dz * dz) + 1e-6;
         predator->velocity.x += (dx / dist * PREDATOR_SPEED - predator->velocity.x) * PREDATOR_TURN * ticks;
         predator->velocity.y += (dy / dist * PREDATOR_SPEED - predator->velocity.y) * PREDATOR_TURN * ticks;
+        predator->velocity.z += (dz / dist * PREDATOR_SPEED - predator->velocity.z) * PREDATOR_TURN * ticks;
     }
+    else
+        predator->velocity.z = 0;
     double speed = hypot(predator->velocity.x, predator->velocity.y);
-    if (speed < 1e-6)
+    if (speed < 0.1 * PREDATOR_SPEED)
     {
         predator->velocity.x = PREDATOR_SPEED;
         speed = PREDATOR_SPEED;
     }
     predator->velocity = multiply(predator->velocity, PREDATOR_SPEED / speed);
     predator->position = add(predator->position, multiply(predator->velocity, ticks));
+    predator->position.z = clamp(predator->position.z, 0, WORLD_DEPTH);
 
     // once its time is up it flies straight on, and is gone when out of sight
-    double out = 600;
-    if (predator->timer <= 0 && (predator->position.x < -out || predator->position.x > flock->width + out
-        || predator->position.y < -out || predator->position.y > WORLD_HEIGHT + out))
+    double outX = 600 + sideRoom(flock->width, predator->position.z);
+    double outY = 600 + sideRoom(WORLD_HEIGHT, predator->position.z);
+    if (predator->timer <= 0 && (predator->position.x < -outX || predator->position.x > flock->width + outX
+        || predator->position.y < -outY || predator->position.y > WORLD_HEIGHT + outY))
     {
         predator->active = 0;
         predator->timer = randomBetween(PREDATOR_MIN_WAIT, PREDATOR_MAX_WAIT);
@@ -354,6 +387,7 @@ void updateFlock(Flock* flock, double seconds)
         fleePredator(boid, &flock->predator, ticks);
         avoidEdges(boid, flock->width, ticks);
         flutter(boid, ticks);
+        swoop(flock, boid, ticks);
         constrainSpeed(boid);
     }
     // move only after everyone has decided, so the grid stays correct

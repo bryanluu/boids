@@ -4,36 +4,39 @@
 #include "vector.h"
 
 // The world is always WORLD_HEIGHT units tall and as wide as the screen's
-// aspect ratio needs, so the flock behaves the same at any resolution.
+// aspect ratio needs, so the flock behaves the same at any resolution. That is
+// its size up close: it widens with distance, to fill the view at any depth.
 #define WORLD_HEIGHT 2000.0
-#define WORLD_DEPTH 255.0 // 0 is far away, WORLD_DEPTH is right at the screen
+#define WORLD_DEPTH 1000.0 // 0 is far away, WORLD_DEPTH is right at the screen
+#define CAMERA_DISTANCE 800.0 // from the eye to the screen, less is more 3D
 
 // Tunable parameters. Factors are per "tick", a 60th of a second.
 #define TICKS_PER_SECOND 60.0
-#define MIN_SPEED 4.0 // min speed of a boid
-#define MAX_SPEED 8.0 // max speed of a boid
-#define PANIC_SPEED 14.0 // max speed of a boid fleeing the predator
-#define MAX_DEPTH_SPEED 1.0 // max speed towards or away from the screen
+#define MIN_SPEED 5.0 // min speed of a boid
+#define MAX_SPEED 9.0 // max speed of a boid
+#define PANIC_SPEED 15.0 // max speed of a boid fleeing the predator
+#define MAX_DEPTH_SPEED 4.0 // max speed towards or away from the screen
 #define MARGIN 220.0 // margins at which to start turning
-#define DEPTH_MARGIN 40.0 // same, for the depth axis
 #define TURN_FACTOR 0.25 // how quickly do boids avoid edges?
 #define PROTECTED_RANGE 95.0 // the range at which boids avoid others
 #define AVOID_FACTOR 0.004 // how quickly do boids avoid each other?
-#define VISIBLE_RANGE 280.0 // follow others within this range
+#define VISIBLE_RANGE 340.0 // follow others within this range
 #define MATCHING_FACTOR 0.04 // how quickly boids should follow flock?
 #define CENTERING_FACTOR 0.0004 // how closely do boids follow flock?
-#define FLUTTER_FACTOR 0.06 // how much do boids flutter between depths?
+#define FLUTTER_FACTOR 0.12 // how much do boids flutter between depths?
+#define SWOOP_FACTOR 0.0004 // how quickly do groups head for a new depth?
+#define SWOOP_DAMPING 0.02 // how quickly does depth speed settle?
+#define SWOOP_PERIOD 24.0 // seconds for a group to go far away and come back
 #define WANDER_FACTOR 0.16 // how much do boids stray from a straight line?
 #define BOIDS_PER_GROUP 10 // boids only follow others of their own group
 #define MIN_GROUPS 2
 #define MAX_GROUPS 7
-#define HUE_FLOCK_FACTOR 0.03 // how quickly do boids take their flock's hue?
-#define HUE_HEADING_FACTOR 0.012 // how quickly does heading change the hue?
+#define HUE_FACTOR 0.12 // how quickly does a boid's hue follow its heading?
 
 // The predator visits now and then, chases the flock, and leaves
 #define PREDATOR_SPEED 10.0
 #define PREDATOR_TURN 0.035 // how quickly does it turn to its target?
-#define PREDATOR_RANGE 420.0 // boids within this range flee
+#define PREDATOR_RANGE 500.0 // boids within this range flee
 #define PREDATOR_FACTOR 1.1 // how hard do boids flee?
 #define PREDATOR_STAY 14.0 // seconds it hunts for
 #define PREDATOR_MIN_WAIT 45.0 // seconds between visits
@@ -49,7 +52,7 @@ struct boid
   Vector3D position;
   Vector3D velocity;
   int group; // which group does it fly with?
-  double hueX, hueY; // smoothed heading, shared with neighbors, that shades the hue
+  double hueX, hueY; // smoothed heading, which sets the hue
   double panic; // 0 when calm, up to 1 when fleeing
   Vector3D trail[TRAIL_LENGTH]; // newest first
   int next; // next boid in the same grid cell, or -1
@@ -73,7 +76,7 @@ struct flock
   Boid* boids;
   int count;
   int groups;
-  double width; // world width
+  double width; // world width up close
   double time; // seconds simulated
   double trailTimer;
   Predator predator;
@@ -87,5 +90,6 @@ int initFlock(Flock* flock, int count, double width);
 void resizeFlock(Flock* flock, double width);
 void updateFlock(Flock* flock, double seconds);
 void freeFlock(Flock* flock);
+double perspective(double depth);
 
 #endif

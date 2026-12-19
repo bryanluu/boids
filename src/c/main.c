@@ -11,10 +11,9 @@
 #define WINDOW_HEIGHT 720
 #define DEFAULT_BOIDS 120
 #define DEFAULT_FPS 60
-#define BOID_LENGTH 64.0 // world units, for a boid halfway into the screen
-#define PREDATOR_LENGTH 150.0
+#define BOID_LENGTH 105.0 // world units, for a boid right at the screen
+#define PREDATOR_LENGTH 210.0
 #define PALETTE_PERIOD 240.0 // seconds for the colours to drift full circle
-#define HUE_SPREAD 0.09 // how much does heading shade a group's colour?
 #define STATS_INTERVAL 5.0
 #define ARROW_SIZE 64 // pixels in the arrow texture
 #define TWO_PI 6.283185307179586
@@ -28,6 +27,14 @@ struct options
 };
 
 typedef struct options Options;
+
+// Turns world positions into pixels
+struct view
+{
+  double width, scale; // world width, and pixels per world unit
+};
+
+typedef struct view View;
 
 // Triangles waiting to be drawn together in a single call
 struct batch
@@ -196,26 +203,45 @@ static void addQuad(Batch* batch, int a, int b, int c, int d)
 }
 
 /*
-    Add an arrow pointing along the velocity
+    Find where a world position is on screen, in pixels. z becomes how big
+    things look there, in pixels per world unit
  */
-static void addArrow(Batch* batch, Vector3D position, Vector3D velocity, double length, double scale, SDL_Color color)
+static Vector3D project(View* view, Vector3D position)
 {
-    double speed = hypot(velocity.x, velocity.y) + 1e-6;
-    double dx = velocity.x / speed * length * scale / 2;
-    double dy = velocity.y / speed * length * scale / 2;
-    double x = position.x * scale, y = position.y * scale;
+    double near = perspective(position.z);
+    Vector3D result;
+    result.x = (view->width / 2 + (position.x - view->width / 2) * near) * view->scale;
+    result.y = (WORLD_HEIGHT / 2 + (position.y - WORLD_HEIGHT / 2) * near) * view->scale;
+    result.z = near * view->scale;
+    return result;
+}
+
+/*
+    Add an arrow pointing along the velocity, shorter if it's flying towards
+    or away from us
+ */
+static void addArrow(Batch* batch, View* view, Vector3D position, Vector3D velocity, double size, SDL_Color color)
+{
+    Vector3D here = project(view, position);
+    Vector3D ahead = project(view, add(position, velocity));
+    double moved = hypot(ahead.x - here.x, ahead.y - here.y) + 1e-6;
+    double slant = hypot(velocity.x, velocity.y) / (length(velocity) + 1e-6);
+    double ux = (ahead.x - here.x) / moved * size * here.z / 2;
+    double uy = (ahead.y - here.y) / moved * size * here.z / 2;
+    double dx = ux * slant, dy = uy * slant; // half the length, and ux, uy half the width
+    double x = here.x, y = here.y;
     int first = batch->vertexCount;
-    addVertex(batch, x - dx + dy, y - dy - dx, color, 0, 0);
-    addVertex(batch, x + dx + dy, y + dy - dx, color, 1, 0);
-    addVertex(batch, x - dx - dy, y - dy + dx, color, 0, 1);
-    addVertex(batch, x + dx - dy, y + dy + dx, color, 1, 1);
+    addVertex(batch, x - dx + uy, y - dy - ux, color, 0, 0);
+    addVertex(batch, x + dx + uy, y + dy - ux, color, 1, 0);
+    addVertex(batch, x - dx - uy, y - dy + ux, color, 0, 1);
+    addVertex(batch, x + dx - uy, y + dy + ux, color, 1, 1);
     addQuad(batch, first, first + 1, first + 2, first + 3);
 }
 
 /*
     Add a ribbon through the trail that fades towards its end and its sides
  */
-static void addTrail(Batch* batch, Vector3D position, Vector3D* trail, double width, double scale, SDL_Color color)
+static void addTrail(Batch* batch, View* view, Vector3D position, Vector3D* trail, double width, SDL_Color color)
 {
     SDL_Color clear = color;
     clear.a = 0;
@@ -223,8 +249,8 @@ static void addTrail(Batch* batch, Vector3D position, Vector3D* trail, double wi
     int first = batch->vertexCount;
     for (int i = 0; i <= TRAIL_LENGTH; i++)
     {
-        Vector3D here = i ? trail[i - 1] : position;
-        Vector3D next = i < TRAIL_LENGTH ? trail[i] : here;
+        Vector3D here = project(view, i ? trail[i - 1] : position);
+        Vector3D next = i < TRAIL_LENGTH ? project(view, trail[i]) : here;
         double dx = here.x - next.x, dy = here.y - next.y;
         double dist = hypot(dx, dy);
         if (dist > 1e-3) // otherwise keep the last direction
@@ -233,8 +259,8 @@ static void addTrail(Batch* batch, Vector3D position, Vector3D* trail, double wi
             ny = dx / dist;
         }
         double life = 1 - i / (double)TRAIL_LENGTH;
-        double half = width * scale * (0.3 + 0.7 * life) / 2;
-        double x = here.x * scale, y = here.y * scale;
+        double half = width * here.z * (0.3 + 0.7 * life) / 2;
+        double x = here.x, y = here.y;
         SDL_Color middle = color;
         middle.a = (Uint8)(color.a * life * life);
         addVertex(batch, x + nx * half, y + ny * half, clear, 0, 0);
@@ -269,6 +295,7 @@ static int drawBatch(SDL_Renderer* rend, SDL_Texture* texture, Batch* batch)
  */
 static int drawFlock(SDL_Renderer* rend, SDL_Texture* arrow, Flock* flock, Boid** order, Batch* batch, int trails, double scale)
 {
+    View view = {flock->width, scale};
     double drift = flock->time / PALETTE_PERIOD;
     Predator* predator = &flock->predator;
     SDL_Color predatorColor = {255, 96, 64, 255};
@@ -288,22 +315,21 @@ static int drawFlock(SDL_Renderer* rend, SDL_Texture* arrow, Flock* flock, Boid*
         {
             Boid* boid = order[i];
             double depth = boid->position.z / WORLD_DEPTH;
-            double length = BOID_LENGTH * (0.55 + 0.9 * depth);
-            double hue = boid->group / (double)flock->groups + HUE_SPREAD * boid->hueX + drift;
-            double brightness = 0.4 + 0.6 * depth;
+            double hue = atan2(boid->hueY, boid->hueX) / TWO_PI + drift;
+            double brightness = 0.35 + 0.65 * depth;
             brightness += (1 - brightness) * boid->panic;
             if (pass == 0)
-                addTrail(batch, boid->position, boid->trail, length * 0.3, scale, wheelColor(hue, brightness, 0.3));
+                addTrail(batch, &view, boid->position, boid->trail, BOID_LENGTH * 0.3, wheelColor(hue, brightness, 0.3));
             else
-                addArrow(batch, boid->position, boid->velocity, length, scale, wheelColor(hue, brightness, 1));
+                addArrow(batch, &view, boid->position, boid->velocity, BOID_LENGTH, wheelColor(hue, brightness, 1));
         }
         if (predator->active)
         {
             predatorColor.a = pass ? 255 : 80;
             if (pass == 0)
-                addTrail(batch, predator->position, predator->trail, PREDATOR_LENGTH * 0.3, scale, predatorColor);
+                addTrail(batch, &view, predator->position, predator->trail, PREDATOR_LENGTH * 0.3, predatorColor);
             else
-                addArrow(batch, predator->position, predator->velocity, PREDATOR_LENGTH, scale, predatorColor);
+                addArrow(batch, &view, predator->position, predator->velocity, PREDATOR_LENGTH, predatorColor);
         }
         ret |= drawBatch(rend, pass ? arrow : NULL, batch);
     }
@@ -349,6 +375,9 @@ int main(int argc, char* argv[])
     {
         SDL_SetHint(SDL_HINT_VIDEODRIVER, "x11");
         SDL_SetHint(SDL_HINT_VIDEO_FOREIGN_WINDOW_OPENGL, "1");
+        // Die at once when told to stop. SDL would wait for the next event, but
+        // the window may be gone by then, and drawing in it can block forever.
+        SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
     }
 
     // returns zero on success else non-zero
