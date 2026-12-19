@@ -15,6 +15,7 @@
 #define PREDATOR_LENGTH 210.0
 #define PALETTE_PERIOD 240.0 // seconds for the colours to drift full circle
 #define STATS_INTERVAL 5.0
+#define REFRESH_FRAMES 10000 // frames between rebuilds of the renderer, see below
 #define ARROW_SIZE 64 // pixels in the arrow texture
 #define TWO_PI 6.283185307179586
 
@@ -346,6 +347,31 @@ static int saveScreenshot(SDL_Renderer* rend, int width, int height, const char*
     return ret;
 }
 
+/*
+    Get ready to draw in the window. Returns zero on success else non-zero
+
+    Some graphics drivers (nouveau, at least) get a little slower with every
+    frame drawn, so this is also called now and then to start afresh.
+ */
+static int openRenderer(SDL_Window* win, int software, SDL_Renderer** rend, SDL_Texture** arrow)
+{
+    if (*arrow)
+        SDL_DestroyTexture(*arrow);
+    if (*rend)
+        SDL_DestroyRenderer(*rend);
+    *arrow = NULL;
+    *rend = NULL;
+
+    // prefer the graphics card, but carry on without it
+    if (!software)
+        *rend = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    if (!*rend)
+        *rend = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
+    if (*rend)
+        *arrow = makeArrow(*rend);
+    return !*arrow;
+}
+
 static double now(void)
 {
     return SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency();
@@ -393,17 +419,10 @@ int main(int argc, char* argv[])
     if (!win)
         return fail("can't open a window");
 
-    // prefer the graphics card, but carry on without it
     SDL_Renderer* rend = NULL;
-    if (!options.software)
-        rend = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-    if (!rend)
-        rend = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
-    if (!rend)
+    SDL_Texture* arrow = NULL;
+    if (openRenderer(win, options.software, &rend, &arrow))
         return fail("can't draw in the window");
-    SDL_Texture* arrow = makeArrow(rend);
-    if (!arrow)
-        return fail("can't make the boid texture");
 
     int width, height;
     SDL_GetRendererOutputSize(rend, &width, &height);
@@ -435,7 +454,7 @@ int main(int argc, char* argv[])
     double frame = 1.0 / options.fps;
     double start = now(), last = start, deadline = start;
     double statsStart = start, statsCpu = cpuSeconds(), work = 0, worst = 0, longest = 0;
-    int frames = 0, close = 0, status = 0;
+    int frames = 0, sinceRefresh = 0, close = 0, status = 0;
 
     // animation loop
     while (!close)
@@ -456,6 +475,17 @@ int main(int argc, char* argv[])
                     SDL_SetWindowFullscreen(win, options.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
                     SDL_ShowCursor(options.fullscreen ? SDL_DISABLE : SDL_ENABLE);
                 }
+            }
+        }
+
+        if (!options.software && ++sinceRefresh >= REFRESH_FRAMES)
+        {
+            sinceRefresh = 0;
+            if (openRenderer(win, options.software, &rend, &arrow))
+            {
+                status = 1;
+                fprintf(stderr, "boids: can't draw again: %s\n", SDL_GetError());
+                break;
             }
         }
 
