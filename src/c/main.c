@@ -1,0 +1,504 @@
+#include <SDL2/SDL.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <time.h>
+#include "boids.h"
+
+#define WINDOW_WIDTH 1280 // size of the preview window
+#define WINDOW_HEIGHT 720
+#define DEFAULT_BOIDS 120
+#define DEFAULT_FPS 60
+#define BOID_LENGTH 64.0 // world units, for a boid halfway into the screen
+#define PREDATOR_LENGTH 150.0
+#define PALETTE_PERIOD 240.0 // seconds for the colours to drift full circle
+#define HUE_SPREAD 0.09 // how much does heading shade a group's colour?
+#define STATS_INTERVAL 5.0
+#define ARROW_SIZE 64 // pixels in the arrow texture
+#define TWO_PI 6.283185307179586
+
+struct options
+{
+    int count, fps, trails, software, stats, fullscreen;
+    double seconds; // quit after this long, 0 for never
+    unsigned long window; // X window to draw in, 0 to open our own
+    const char* screenshot;
+};
+
+typedef struct options Options;
+
+// Triangles waiting to be drawn together in a single call
+struct batch
+{
+    SDL_Vertex* vertices;
+    int* indices;
+    int vertexCount, indexCount;
+};
+
+typedef struct batch Batch;
+
+static void usage(FILE* out)
+{
+    fprintf(out,
+        "Usage: boids [options]\n"
+        "  --count N          number of boids, 1 to %d (default %d)\n"
+        "  --fps N            frame rate limit, 5 to 120 (default %d)\n"
+        "  --trails           draw faint trails behind the boids\n"
+        "  --software         draw on the CPU instead of the graphics card\n"
+        "  --fullscreen       fill the screen instead of opening a window\n"
+        "  --stats            print frame times and CPU use every %.0f seconds\n"
+        "  --seconds N        quit after N seconds\n"
+        "  --seed N           repeat the same flight\n"
+        "  --screenshot FILE  save the last frame as a BMP\n"
+        "  --root             draw in the window XScreenSaver provides\n"
+        "  --window-id ID     draw in an existing X window\n"
+        "Keys: F toggles full screen, Esc or Q quits.\n",
+        MAX_BOIDS, DEFAULT_BOIDS, DEFAULT_FPS, STATS_INTERVAL);
+}
+
+/*
+    Read a whole number option, or quit with an error
+ */
+static long readNumber(const char* name, const char* text, long low, long high)
+{
+    char* end = NULL;
+    long value = text ? strtol(text, &end, 0) : 0;
+    if (!text || end == text || *end || value < low || value > high)
+    {
+        fprintf(stderr, "boids: %s needs a number from %ld to %ld\n", name, low, high);
+        exit(2);
+    }
+    return value;
+}
+
+static Options readOptions(int argc, char* argv[])
+{
+    Options options = {DEFAULT_BOIDS, DEFAULT_FPS, 0, 0, 0, 0, 0, 0, NULL};
+    unsigned seed = (unsigned)time(NULL);
+
+    for (int i = 1; i < argc; i++)
+    {
+        const char* arg = argv[i];
+        const char* value = i + 1 < argc ? argv[i + 1] : NULL;
+        // XScreenSaver hacks traditionally take a single dash
+        if (arg[0] == '-' && arg[1] == '-')
+            arg++;
+
+        if (!strcmp(arg, "-count"))
+            options.count = readNumber("--count", value, 1, MAX_BOIDS), i++;
+        else if (!strcmp(arg, "-fps"))
+            options.fps = readNumber("--fps", value, 5, 120), i++;
+        else if (!strcmp(arg, "-seconds"))
+            options.seconds = readNumber("--seconds", value, 1, 1000000), i++;
+        else if (!strcmp(arg, "-seed"))
+            seed = readNumber("--seed", value, 0, 0x7fffffff), i++;
+        else if (!strcmp(arg, "-window-id"))
+            options.window = readNumber("--window-id", value, 1, 0xffffffffL), i++;
+        else if (!strcmp(arg, "-screenshot") && value)
+            options.screenshot = value, i++;
+        else if (!strcmp(arg, "-trails"))
+            options.trails = 1;
+        else if (!strcmp(arg, "-software"))
+            options.software = 1;
+        else if (!strcmp(arg, "-fullscreen"))
+            options.fullscreen = 1;
+        else if (!strcmp(arg, "-stats"))
+            options.stats = 1;
+        else if (!strcmp(arg, "-root"))
+        {
+            const char* id = getenv("XSCREENSAVER_WINDOW");
+            if (!id)
+            {
+                fprintf(stderr, "boids: --root only works when started by XScreenSaver\n");
+                exit(2);
+            }
+            options.window = readNumber("XSCREENSAVER_WINDOW", id, 1, 0xffffffffL);
+        }
+        else if (!strcmp(arg, "-help"))
+        {
+            usage(stdout);
+            exit(0);
+        }
+        else
+        {
+            fprintf(stderr, "boids: unknown option %s\n", argv[i]);
+            usage(stderr);
+            exit(2);
+        }
+    }
+    srand(seed);
+    return options;
+}
+
+/*
+    Soft color from around the color wheel. Hue goes from 0 to 1
+ */
+static SDL_Color wheelColor(double hue, double brightness, double alpha)
+{
+    double channel[3];
+    for (int i = 0; i < 3; i++)
+        channel[i] = 255 * brightness * (0.6 + 0.4 * cos(TWO_PI * (hue - i / 3.0)));
+    SDL_Color color = {(Uint8)channel[0], (Uint8)channel[1], (Uint8)channel[2], (Uint8)(255 * alpha)};
+    return color;
+}
+
+/*
+    Draw a smooth white arrow once, to be tinted and reused for every boid
+ */
+static SDL_Texture* makeArrow(SDL_Renderer* rend)
+{
+    SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, ARROW_SIZE, ARROW_SIZE, 32, SDL_PIXELFORMAT_RGBA32);
+    if (!surface)
+        return NULL;
+    for (int y = 0; y < ARROW_SIZE; y++)
+    {
+        Uint8* row = (Uint8*)surface->pixels + y * surface->pitch;
+        for (int x = 0; x < ARROW_SIZE; x++)
+        {
+            // count how many of 8x8 points within the pixel are in the arrow
+            int inside = 0;
+            for (int s = 0; s < 64; s++)
+            {
+                double u = (x + (s % 8 + 0.5) / 8) / ARROW_SIZE;
+                double v = fabs((y + (s / 8 + 0.5) / 8) / ARROW_SIZE - 0.5);
+                double edge = 0.36 * (0.95 - u) / 0.9; // wide at the tail, pointed at the nose
+                double notch = 0.05 + 0.27 * (1 - v / 0.36); // cut out of the tail
+                inside += v < edge && u > notch;
+            }
+            row[4 * x] = row[4 * x + 1] = row[4 * x + 2] = 255;
+            row[4 * x + 3] = (Uint8)(inside * 255 / 64);
+        }
+    }
+    SDL_Texture* texture = SDL_CreateTextureFromSurface(rend, surface);
+    SDL_FreeSurface(surface);
+    if (texture)
+        SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+    return texture;
+}
+
+static void addVertex(Batch* batch, double x, double y, SDL_Color color, double u, double v)
+{
+    SDL_Vertex* vertex = &batch->vertices[batch->vertexCount++];
+    vertex->position.x = (float)x;
+    vertex->position.y = (float)y;
+    vertex->color = color;
+    vertex->tex_coord.x = (float)u;
+    vertex->tex_coord.y = (float)v;
+}
+
+static void addQuad(Batch* batch, int a, int b, int c, int d)
+{
+    int corners[6] = {a, b, c, c, b, d};
+    for (int i = 0; i < 6; i++)
+        batch->indices[batch->indexCount++] = corners[i];
+}
+
+/*
+    Add an arrow pointing along the velocity
+ */
+static void addArrow(Batch* batch, Vector3D position, Vector3D velocity, double length, double scale, SDL_Color color)
+{
+    double speed = hypot(velocity.x, velocity.y) + 1e-6;
+    double dx = velocity.x / speed * length * scale / 2;
+    double dy = velocity.y / speed * length * scale / 2;
+    double x = position.x * scale, y = position.y * scale;
+    int first = batch->vertexCount;
+    addVertex(batch, x - dx + dy, y - dy - dx, color, 0, 0);
+    addVertex(batch, x + dx + dy, y + dy - dx, color, 1, 0);
+    addVertex(batch, x - dx - dy, y - dy + dx, color, 0, 1);
+    addVertex(batch, x + dx - dy, y + dy + dx, color, 1, 1);
+    addQuad(batch, first, first + 1, first + 2, first + 3);
+}
+
+/*
+    Add a ribbon through the trail that fades towards its end and its sides
+ */
+static void addTrail(Batch* batch, Vector3D position, Vector3D* trail, double width, double scale, SDL_Color color)
+{
+    SDL_Color clear = color;
+    clear.a = 0;
+    double nx = 0, ny = 0;
+    int first = batch->vertexCount;
+    for (int i = 0; i <= TRAIL_LENGTH; i++)
+    {
+        Vector3D here = i ? trail[i - 1] : position;
+        Vector3D next = i < TRAIL_LENGTH ? trail[i] : here;
+        double dx = here.x - next.x, dy = here.y - next.y;
+        double dist = hypot(dx, dy);
+        if (dist > 1e-3) // otherwise keep the last direction
+        {
+            nx = -dy / dist;
+            ny = dx / dist;
+        }
+        double life = 1 - i / (double)TRAIL_LENGTH;
+        double half = width * scale * (0.3 + 0.7 * life) / 2;
+        double x = here.x * scale, y = here.y * scale;
+        SDL_Color middle = color;
+        middle.a = (Uint8)(color.a * life * life);
+        addVertex(batch, x + nx * half, y + ny * half, clear, 0, 0);
+        addVertex(batch, x, y, middle, 0, 0);
+        addVertex(batch, x - nx * half, y - ny * half, clear, 0, 0);
+        if (i)
+        {
+            int row = first + 3 * i;
+            addQuad(batch, row - 3, row - 2, row, row + 1);
+            addQuad(batch, row - 2, row - 1, row + 1, row + 2);
+        }
+    }
+}
+
+static int byDepth(const void* a, const void* b)
+{
+    double za = (*(Boid* const*)a)->position.z, zb = (*(Boid* const*)b)->position.z;
+    return (za > zb) - (za < zb);
+}
+
+static int drawBatch(SDL_Renderer* rend, SDL_Texture* texture, Batch* batch)
+{
+    int ret = 0;
+    if (batch->indexCount)
+        ret = SDL_RenderGeometry(rend, texture, batch->vertices, batch->vertexCount, batch->indices, batch->indexCount);
+    batch->vertexCount = batch->indexCount = 0;
+    return ret;
+}
+
+/*
+    Draw one frame. Returns zero on success else non-zero
+ */
+static int drawFlock(SDL_Renderer* rend, SDL_Texture* arrow, Flock* flock, Boid** order, Batch* batch, int trails, double scale)
+{
+    double drift = flock->time / PALETTE_PERIOD;
+    Predator* predator = &flock->predator;
+    SDL_Color predatorColor = {255, 96, 64, 255};
+    int ret = 0;
+
+    SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_BLEND); // trails need this to fade
+    SDL_SetRenderDrawColor(rend, 4, 5, 14, 255);
+    SDL_RenderClear(rend);
+
+    for (int i = 0; i < flock->count; i++)
+        order[i] = &flock->boids[i];
+    qsort(order, flock->count, sizeof(Boid*), byDepth); // far ones first
+
+    for (int pass = trails ? 0 : 1; pass < 2; pass++)
+    {
+        for (int i = 0; i < flock->count; i++)
+        {
+            Boid* boid = order[i];
+            double depth = boid->position.z / WORLD_DEPTH;
+            double length = BOID_LENGTH * (0.55 + 0.9 * depth);
+            double hue = boid->group / (double)flock->groups + HUE_SPREAD * boid->hueX + drift;
+            double brightness = 0.4 + 0.6 * depth;
+            brightness += (1 - brightness) * boid->panic;
+            if (pass == 0)
+                addTrail(batch, boid->position, boid->trail, length * 0.3, scale, wheelColor(hue, brightness, 0.3));
+            else
+                addArrow(batch, boid->position, boid->velocity, length, scale, wheelColor(hue, brightness, 1));
+        }
+        if (predator->active)
+        {
+            predatorColor.a = pass ? 255 : 80;
+            if (pass == 0)
+                addTrail(batch, predator->position, predator->trail, PREDATOR_LENGTH * 0.3, scale, predatorColor);
+            else
+                addArrow(batch, predator->position, predator->velocity, PREDATOR_LENGTH, scale, predatorColor);
+        }
+        ret |= drawBatch(rend, pass ? arrow : NULL, batch);
+    }
+    return ret;
+}
+
+static int saveScreenshot(SDL_Renderer* rend, int width, int height, const char* file)
+{
+    SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_ARGB8888);
+    int ret = !surface
+        || SDL_RenderReadPixels(rend, NULL, SDL_PIXELFORMAT_ARGB8888, surface->pixels, surface->pitch)
+        || SDL_SaveBMP(surface, file);
+    SDL_FreeSurface(surface);
+    return ret;
+}
+
+static double now(void)
+{
+    return SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency();
+}
+
+static double cpuSeconds(void)
+{
+    struct rusage used;
+    getrusage(RUSAGE_SELF, &used);
+    return used.ru_utime.tv_sec + used.ru_stime.tv_sec + (used.ru_utime.tv_usec + used.ru_stime.tv_usec) / 1e6;
+}
+
+static int fail(const char* what)
+{
+    fprintf(stderr, "boids: %s: %s\n", what, SDL_GetError());
+    SDL_Quit();
+    return 1;
+}
+
+int main(int argc, char* argv[])
+{
+    Options options = readOptions(argc, argv);
+
+    SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1"); // SDL blocks screensavers otherwise
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
+    if (options.window)
+    {
+        SDL_SetHint(SDL_HINT_VIDEODRIVER, "x11");
+        SDL_SetHint(SDL_HINT_VIDEO_FOREIGN_WINDOW_OPENGL, "1");
+    }
+
+    // returns zero on success else non-zero
+    if (SDL_Init(SDL_INIT_VIDEO) != 0)
+        return fail("can't start SDL");
+
+    SDL_Window* win;
+    if (options.window)
+        win = SDL_CreateWindowFrom((void*)options.window);
+    else
+        win = SDL_CreateWindow("Boids", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, WINDOW_WIDTH, WINDOW_HEIGHT,
+            SDL_WINDOW_RESIZABLE | (options.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
+    if (!win)
+        return fail("can't open a window");
+
+    // prefer the graphics card, but carry on without it
+    SDL_Renderer* rend = NULL;
+    if (!options.software)
+        rend = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    if (!rend)
+        rend = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
+    if (!rend)
+        return fail("can't draw in the window");
+    SDL_Texture* arrow = makeArrow(rend);
+    if (!arrow)
+        return fail("can't make the boid texture");
+
+    int width, height;
+    SDL_GetRendererOutputSize(rend, &width, &height);
+    if (width < 1 || height < 1)
+        return fail("the window has no size");
+
+    Flock flock;
+    Batch batch = {0};
+    int shapes = options.count + 1; // the predator too
+    Boid** order = malloc(options.count * sizeof(Boid*));
+    batch.vertices = malloc(shapes * 3 * (TRAIL_LENGTH + 1) * sizeof(SDL_Vertex));
+    batch.indices = malloc(shapes * 12 * TRAIL_LENGTH * sizeof(int));
+    if (initFlock(&flock, options.count, WORLD_HEIGHT * width / height) || !order || !batch.vertices || !batch.indices)
+    {
+        SDL_SetError("out of memory");
+        return fail("can't create the flock");
+    }
+
+    if (options.window || options.fullscreen)
+        SDL_ShowCursor(SDL_DISABLE);
+    if (options.stats)
+    {
+        SDL_RendererInfo info;
+        SDL_GetRendererInfo(rend, &info);
+        printf("%dx%d, %d boids, %s renderer\n", width, height, options.count, info.name);
+        fflush(stdout);
+    }
+
+    double frame = 1.0 / options.fps;
+    double start = now(), last = start, deadline = start;
+    double statsStart = start, statsCpu = cpuSeconds(), work = 0, worst = 0, longest = 0;
+    int frames = 0, close = 0, status = 0;
+
+    // animation loop
+    while (!close)
+    {
+        SDL_Event event;
+        while (SDL_PollEvent(&event))
+        {
+            if (event.type == SDL_QUIT)
+                close = 1;
+            else if (event.type == SDL_KEYDOWN && !options.window)
+            {
+                SDL_Keycode key = event.key.keysym.sym;
+                if (key == SDLK_ESCAPE || key == SDLK_q)
+                    close = 1;
+                else if (key == SDLK_f && !event.key.repeat)
+                {
+                    options.fullscreen = !options.fullscreen;
+                    SDL_SetWindowFullscreen(win, options.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+                    SDL_ShowCursor(options.fullscreen ? SDL_DISABLE : SDL_ENABLE);
+                }
+            }
+        }
+
+        int w, h;
+        SDL_GetRendererOutputSize(rend, &w, &h);
+        if (w > 0 && h > 0 && (w != width || h != height))
+        {
+            width = w;
+            height = h;
+            resizeFlock(&flock, WORLD_HEIGHT * width / height);
+        }
+
+        double begin = now();
+        double step = begin - last;
+        last = begin;
+        if (step > longest)
+            longest = step;
+        updateFlock(&flock, step > 0.1 ? 0.1 : step); // don't jump after a pause
+        if (drawFlock(rend, arrow, &flock, order, &batch, options.trails, height / WORLD_HEIGHT))
+        {
+            status = 1;
+            fprintf(stderr, "boids: can't draw: %s\n", SDL_GetError());
+            break;
+        }
+        double spent = now() - begin;
+        work += spent;
+        if (spent > worst)
+            worst = spent;
+        frames++;
+
+        if (options.seconds && begin - start >= options.seconds)
+        {
+            close = 1;
+            if (options.screenshot && saveScreenshot(rend, width, height, options.screenshot))
+            {
+                status = 1;
+                fprintf(stderr, "boids: can't save the screenshot: %s\n", SDL_GetError());
+            }
+        }
+        SDL_RenderPresent(rend);
+
+        double time = now();
+        if (options.stats && time - statsStart >= STATS_INTERVAL)
+        {
+            double cpu = cpuSeconds();
+            struct rusage used;
+            getrusage(RUSAGE_SELF, &used);
+            printf("%.1f fps, work %.2f ms (worst %.2f), longest gap %.1f ms, cpu %.1f%%, peak memory %ld MB\n",
+                frames / (time - statsStart), 1000 * work / frames, 1000 * worst, 1000 * longest,
+                100 * (cpu - statsCpu) / (time - statsStart), used.ru_maxrss / 1024);
+            fflush(stdout);
+            statsStart = time;
+            statsCpu = cpu;
+            work = worst = longest = 0;
+            frames = 0;
+        }
+
+        // wait for the next frame, and don't try to catch up if we're late
+        deadline += frame;
+        if (deadline < time)
+            deadline = time;
+        else
+            SDL_Delay((Uint32)(1000 * (deadline - time)));
+    }
+
+    freeFlock(&flock);
+    free(order);
+    free(batch.vertices);
+    free(batch.indices);
+    SDL_DestroyTexture(arrow);
+    SDL_DestroyRenderer(rend);
+    SDL_DestroyWindow(win);
+    SDL_Quit();
+    return status;
+}
