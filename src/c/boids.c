@@ -66,6 +66,8 @@ static void placeBoid(Boid* boid, double width)
     boid->hueX = cos(heading);
     boid->hueY = sin(heading);
     boid->panic = 0;
+    boid->pace = randomBetween(1 - PACE_SPREAD, 1 + PACE_SPREAD);
+    boid->social = randomBetween(1 - SOCIAL_SPREAD, 1 + SOCIAL_SPREAD);
     boid->next = -1;
     resetTrail(boid->trail, boid->position);
 }
@@ -84,11 +86,17 @@ int initFlock(Flock* flock, int count, double width)
     flock->boids = malloc(count * sizeof(Boid));
     if (!flock->boids)
         return 1;
-    flock->groups = (int)clamp(count / BOIDS_PER_GROUP, MIN_GROUPS, MAX_GROUPS);
+    flock->groupCount = (int)clamp(count / BOIDS_PER_GROUP, MIN_GROUPS, MAX_GROUPS);
+    for (int i = 0; i < flock->groupCount; i++)
+    {
+        flock->groups[i].period = randomBetween(MOOD_MIN_PERIOD, MOOD_MAX_PERIOD);
+        flock->groups[i].phase = randomBetween(0, TWO_PI);
+        flock->groups[i].mood = 0;
+    }
     for (int i = 0; i < count; i++)
     {
         placeBoid(&flock->boids[i], width);
-        flock->boids[i].group = i % flock->groups;
+        flock->boids[i].group = i % flock->groupCount;
     }
 
     flock->predator.active = 0;
@@ -173,15 +181,17 @@ static void avoidEdges(Boid* boid, double width, double ticks)
 static void constrainSpeed(Boid* boid)
 {
     double speed = hypot(boid->velocity.x, boid->velocity.y);
-    double max = MAX_SPEED + (PANIC_SPEED - MAX_SPEED) * boid->panic;
+    double min = MIN_SPEED * boid->pace;
+    double max = MAX_SPEED * boid->pace;
+    max += (PANIC_SPEED - max) * boid->panic;
     if (speed < 1e-6)
     {
         boid->velocity.x = MIN_SPEED;
         boid->velocity.y = 0;
     }
-    else if (speed > max || speed < MIN_SPEED)
+    else if (speed > max || speed < min)
     {
-        double wanted = speed > max ? max : MIN_SPEED;
+        double wanted = speed > max ? max : min;
         boid->velocity.x *= wanted / speed;
         boid->velocity.y *= wanted / speed;
     }
@@ -242,10 +252,11 @@ static void flyWithFlock(Flock* flock, Boid* boid, double ticks)
     boid->velocity = add(boid->velocity, multiply(closeness, AVOID_FACTOR * ticks));
     if (neighbors > 0)
     {
+        double follow = boid->social * flock->groups[boid->group].mood * ticks;
         avgPosition = multiply(avgPosition, 1.0 / neighbors);
         avgVelocity = multiply(avgVelocity, 1.0 / neighbors);
-        boid->velocity = add(boid->velocity, multiply(sub(avgVelocity, boid->velocity), MATCHING_FACTOR * ticks));
-        boid->velocity = add(boid->velocity, multiply(sub(avgPosition, boid->position), CENTERING_FACTOR * ticks));
+        boid->velocity = add(boid->velocity, multiply(sub(avgVelocity, boid->velocity), MATCHING_FACTOR * follow));
+        boid->velocity = add(boid->velocity, multiply(sub(avgPosition, boid->position), CENTERING_FACTOR * follow));
         }
 
     double speed = hypot(boid->velocity.x, boid->velocity.y) + 1e-6;
@@ -257,12 +268,34 @@ static void flyWithFlock(Flock* flock, Boid* boid, double ticks)
 /*
     Stray a little, sideways and between depths, for nice effect
  */
-static void flutter(Boid* boid, double ticks)
+static void flutter(Flock* flock, Boid* boid, double ticks)
 {
     double size = sqrt(ticks); // keeps the spread the same at any frame rate
-    boid->velocity.x += randomBetween(-WANDER_FACTOR, WANDER_FACTOR) * size;
-    boid->velocity.y += randomBetween(-WANDER_FACTOR, WANDER_FACTOR) * size;
+    double loose = 1 - flock->groups[boid->group].mood;
+    double wander = WANDER_FACTOR * (1 + (LOOSE_WANDER - 1) * loose);
+    boid->velocity.x += randomBetween(-wander, wander) * size;
+    boid->velocity.y += randomBetween(-wander, wander) * size;
     boid->velocity.z += randomBetween(-FLUTTER_FACTOR, FLUTTER_FACTOR) * size;
+}
+
+/*
+    Let groups drift between swarming and scattering, each in its own time,
+    and now and then have a boid join another group
+ */
+static void updateMoods(Flock* flock, double seconds)
+{
+    double settled = clamp(flock->time / SETTLE_TIME, 0, 1);
+    for (int i = 0; i < flock->groupCount; i++)
+    {
+        Group* group = &flock->groups[i];
+        // the second, slower wave keeps it from repeating exactly
+        double angle = TWO_PI * flock->time / group->period + group->phase;
+        double wave = 0.5 + 0.4 * sin(angle) + 0.35 * sin(0.37 * angle + group->phase);
+        group->mood = clamp(wave, 0, 1) * settled;
+    }
+    for (int i = 0; i < flock->count; i++)
+        if (randomBetween(0, SWITCH_PERIOD) < seconds)
+            flock->boids[i].group = rand() % flock->groupCount;
 }
 
 /*
@@ -378,6 +411,7 @@ void updateFlock(Flock* flock, double seconds)
     double ticks = seconds * TICKS_PER_SECOND;
     flock->time += seconds;
 
+    updateMoods(flock, seconds);
     updatePredator(flock, seconds, ticks);
     fillGrid(flock);
     for (int i = 0; i < flock->count; i++)
@@ -386,7 +420,7 @@ void updateFlock(Flock* flock, double seconds)
         flyWithFlock(flock, boid, ticks);
         fleePredator(boid, &flock->predator, ticks);
         avoidEdges(boid, flock->width, ticks);
-        flutter(boid, ticks);
+        flutter(flock, boid, ticks);
         swoop(flock, boid, ticks);
         constrainSpeed(boid);
     }

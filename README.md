@@ -18,7 +18,7 @@ Runs in a window, full screen, or as a screensaver on Linux.
 - Press `F` to toggle full screen, and `Esc` or `Q` to quit
 - `bin/boids --help` lists the options, such as `--count 60`, `--fps 30` or `--trails`
 
-A boid's color shows its bearing, so boids flying the same way match, and a flock shimmers as it turns. Groups swoop towards and away from the screen, and nearer ones look bigger, brighter and faster. Every minute or so a red predator comes by and scatters them.
+A boid's color shows its bearing, so boids flying the same way match, and a flock shimmers as it turns. Groups swoop towards and away from the screen, and nearer ones look bigger, brighter and faster. Each boid has its own pace and sociability, and groups drift between swarming and scattering, so flocks keep forming and dissolving. Every minute or so a red predator comes by and scatters them.
 
 ### Screensaver
 1. Run `make install` to copy the program to `~/.local/bin`

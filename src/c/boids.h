@@ -31,6 +31,13 @@
 #define BOIDS_PER_GROUP 10 // boids only follow others of their own group
 #define MIN_GROUPS 2
 #define MAX_GROUPS 7
+#define PACE_SPREAD 0.18 // how much do boids differ in speed?
+#define SOCIAL_SPREAD 0.5 // how much do boids differ in following others?
+#define MOOD_MIN_PERIOD 30.0 // seconds for a group to swarm, scatter and swarm again
+#define MOOD_MAX_PERIOD 70.0
+#define LOOSE_WANDER 3.0 // how much more do boids stray when their group is loose?
+#define SWITCH_PERIOD 80.0 // seconds a boid stays in a group, on average
+#define SETTLE_TIME 15.0 // seconds before boids first start to swarm
 #define HUE_FACTOR 0.12 // how quickly does a boid's hue follow its heading?
 
 // The predator visits now and then, chases the flock, and leaves
@@ -52,6 +59,8 @@ struct boid
   Vector3D position;
   Vector3D velocity;
   int group; // which group does it fly with?
+  double pace; // how fast is it, compared to others?
+  double social; // how much does it follow others?
   double hueX, hueY; // smoothed heading, which sets the hue
   double panic; // 0 when calm, up to 1 when fleeing
   Vector3D trail[TRAIL_LENGTH]; // newest first
@@ -71,11 +80,20 @@ struct predator
 
 typedef struct predator Predator;
 
+struct group
+{
+  double period, phase; // of its mood
+  double mood; // 0 when loose, up to 1 when swarming
+};
+
+typedef struct group Group;
+
 struct flock
 {
   Boid* boids;
   int count;
-  int groups;
+  Group groups[MAX_GROUPS];
+  int groupCount;
   double width; // world width up close
   double time; // seconds simulated
   double trailTimer;
