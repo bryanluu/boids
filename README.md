@@ -6,21 +6,33 @@ This project simulates a flock of 'boids', or digital birds (or fish). Inspired 
 The project was implemented in C for SDL, then translated to work with an Arduino-driven Adafruit 32x32 RGB LED Matrix. See code below for details on each implementation.
 
 ## C Project
+Runs in a window, full screen, or as a screensaver on Linux.
 
 ### Dependencies
-- `clang` compiler: https://clang.llvm.org/get_started.html
-- `make`: http://www.gnu.org/software/make/
-- Install SDL2: https://wiki.libsdl.org/Installation
-  - Install dev version: `sudo apt-get install libsdl2-dev`
-- Install SDL_Image 2.0: https://github.com/libsdl-org/SDL_image/tree/SDL2
-  - Instructions: https://www.libsdl.org/projects/old/SDL_image/docs/SDL_image.html
-
-### Config
-Configuration parameters can be found in [`boid.h`](https://github.com/bryanluu/boids/blob/main/src/c/boids.h).
+- `clang` or `gcc`, and `make`
+- SDL 2.0.18 or newer: `sudo apt-get install libsdl2-dev`
+- For the screensaver, [XScreenSaver](https://www.jwz.org/xscreensaver/): `sudo apt-get install xscreensaver`
 
 ### Run
-- Run `make` file in Terminal at root: `make`
-- Execute `bin/boids` after install
+- Run `make` at the root, then `bin/boids` to open a window
+- Press `F` to toggle full screen, and `Esc` or `Q` to quit
+- `bin/boids --help` lists the options, such as `--count 60`, `--fps 30` or `--trails`
+
+Boids fly in several colored groups, shaded by the way they are heading. Nearer ones are bigger and brighter. Every minute or so a red predator comes by and scatters them.
+
+### Screensaver
+1. Run `make install` to copy the program to `~/.local/bin`
+2. Run `xscreensaver-settings` once and close it, so that `~/.xscreensaver` exists
+3. Add this as the first entry under `programs:` in `~/.xscreensaver`, with your own home folder:
+   ```
+     GL:   "Boids"  /home/you/.local/bin/boids --root   \n\
+   ```
+4. Choose "Boids" in `xscreensaver-settings`, or set `mode: one` and `selected: 0`
+
+Preview it at any time with `xscreensaver-command -activate`.
+
+### Config
+Flight parameters are in [`boids.h`](src/c/boids.h), and sizes and colors are at the top of [`main.c`](src/c/main.c).
 
 ## Arduino + Adafruit Matrix
 I used an [Arduino Metro M0 Express](https://www.adafruit.com/product/3505) paired with an [Adafruit 32x32 RGB LED matrix](https://www.adafruit.com/product/1484), see their respective sites for setup information.
