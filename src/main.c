@@ -7,6 +7,7 @@
 #include <time.h>
 #include "boids.h"
 #include "wake.h"
+#include "window.h"
 
 #define WINDOW_WIDTH 1280 // size of the preview window
 #define WINDOW_HEIGHT 720
@@ -16,7 +17,7 @@
 #define PREDATOR_LENGTH 270.0
 #define PALETTE_PERIOD 240.0 // seconds for the colours to drift full circle
 #define STATS_INTERVAL 5.0
-#define REFRESH_FRAMES 10000 // frames between rebuilds of the renderer, see below
+#define VSYNC_FRAMES 10000 // frames before waiting for the display again, see below
 #define SLOW_PRESENT 0.25 // seconds to show a frame that mean the display is asleep
 #define ARROW_SIZE 64 // pixels in the picture of a boid
 #define HAWK_SIZE 160 // pixels in the picture of the predator
@@ -349,7 +350,9 @@ static int drawFlock(SDL_Renderer* rend, SDL_Texture* pictures, Flock* flock, Bo
 
     SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_BLEND); // trails need this to fade
     SDL_SetRenderDrawColor(rend, 4, 5, 14, 255);
-    SDL_RenderClear(rend);
+    // Not SDL_RenderClear: with nouveau, each clear makes every later frame a
+    // little slower, and after thousands of them the desktop can freeze
+    SDL_RenderFillRect(rend, NULL);
 
     for (int i = 0; i < flock->count; i++)
         order[i] = &flock->boids[i];
@@ -394,19 +397,9 @@ static int saveScreenshot(SDL_Renderer* rend, int width, int height, const char*
 
 /*
     Get ready to draw in the window. Returns zero on success else non-zero
-
-    Some graphics drivers (nouveau, at least) get a little slower with every
-    frame drawn, so this is also called now and then to start afresh.
  */
 static int openRenderer(SDL_Window* win, int software, SDL_Renderer** rend, SDL_Texture** pictures)
 {
-    if (*pictures)
-        SDL_DestroyTexture(*pictures);
-    if (*rend)
-        SDL_DestroyRenderer(*rend);
-    *pictures = NULL;
-    *rend = NULL;
-
     // prefer the graphics card, but carry on without it
     if (!software)
         *rend = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
@@ -458,7 +451,10 @@ int main(int argc, char* argv[])
 
     SDL_Window* win;
     if (options.window)
-        win = SDL_CreateWindowFrom((void*)options.window);
+    {
+        unsigned long inside = openInside(options.window);
+        win = inside ? SDL_CreateWindowFrom((void*)inside) : NULL;
+    }
     else
         win = SDL_CreateWindow("Boids", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, WINDOW_WIDTH, WINDOW_HEIGHT,
             SDL_WINDOW_RESIZABLE | (options.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
@@ -500,7 +496,7 @@ int main(int argc, char* argv[])
     double frame = 1.0 / options.fps;
     double start = now(), last = start, deadline = start;
     double statsStart = start, statsCpu = cpuSeconds(), work = 0, worst = 0, longest = 0;
-    int frames = 0, sinceRefresh = 0, slowFrames = 0, close = 0, status = 0;
+    int frames = 0, unsynced = 0, slowFrames = 0, close = 0, status = 0;
 
     // animation loop
     while (!close)
@@ -524,17 +520,7 @@ int main(int argc, char* argv[])
             }
         }
 
-        if (!options.software && ++sinceRefresh >= REFRESH_FRAMES)
-        {
-            sinceRefresh = slowFrames = 0;
-            if (openRenderer(win, options.software, &rend, &pictures))
-            {
-                status = 1;
-                fprintf(stderr, "boids: can't draw again: %s\n", SDL_GetError());
-                break;
-            }
-        }
-
+        followParent();
         int w, h;
         SDL_GetRendererOutputSize(rend, &w, &h);
         if (w > 0 && h > 0 && (w != width || h != height))
@@ -576,11 +562,19 @@ int main(int argc, char* argv[])
         double time = now();
 
         // While the display sleeps, waiting for it allows only a frame a second,
-        // which looks very slow over remote desktop. So stop waiting, until the
-        // renderer is next rebuilt. One slow frame may just be us being paused.
+        // which looks very slow over remote desktop. So stop waiting for a while,
+        // then try again. One slow frame may just be us being paused.
         slowFrames = time - shown > SLOW_PRESENT ? slowFrames + 1 : 0;
-        if (slowFrames == 2)
+        if (slowFrames == 2 && !unsynced)
+        {
             SDL_RenderSetVSync(rend, 0);
+            unsynced = VSYNC_FRAMES;
+        }
+        else if (unsynced && --unsynced == 0)
+        {
+            SDL_RenderSetVSync(rend, 1);
+            slowFrames = 0;
+        }
 
         if (options.stats && time - statsStart >= STATS_INTERVAL)
         {
