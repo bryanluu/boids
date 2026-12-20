@@ -11,7 +11,7 @@ Runs in a window, full screen, or as a screensaver on Linux.
 ### Dependencies
 - `clang` or `gcc`, and `make`
 - SDL 2.0.18 or newer: `sudo apt-get install libsdl2-dev`
-- For the screensaver, [XScreenSaver](https://www.jwz.org/xscreensaver/): `sudo apt-get install xscreensaver`
+- For the screensaver, [xfce4-screensaver](https://docs.xfce.org/apps/xfce4-screensaver/start): `sudo apt-get install xfce4-screensaver`
 
 ### Run
 - Run `make` at the root, then `bin/boids` to open a window
@@ -21,15 +21,39 @@ Runs in a window, full screen, or as a screensaver on Linux.
 A boid's color shows its bearing, so boids flying the same way match, and a flock shimmers as it turns. Groups swoop towards and away from the screen, and nearer ones look bigger, brighter and faster. Each boid has its own pace and sociability, and groups drift between swarming and scattering, so flocks keep forming and dissolving. Every minute or so a red predator comes by and scatters them.
 
 ### Screensaver
-1. Run `make install` to copy the program to `~/.local/bin`
-2. Run `xscreensaver-settings` once and close it, so that `~/.xscreensaver` exists
-3. Add this as the first entry under `programs:` in `~/.xscreensaver`, with your own home folder:
-   ```
-     GL:   "Boids"  /home/you/.local/bin/boids --root   \n\
-   ```
-4. Choose "Boids" in `xscreensaver-settings`, or set `mode: one` and `selected: 0`
+These steps are for the Xfce desktop, and were tested on Linux Mint 22.3 with xfce4-screensaver 4.18.
 
-Preview it at any time with `xscreensaver-command -activate`.
+1. Run `make install` to copy the program to `~/.local/bin`
+2. Link it into a folder that xfce4-screensaver runs programs from, as it ignores all others:
+   ```
+   sudo mkdir -p /usr/libexec/xscreensaver
+   sudo ln -s ~/.local/bin/boids /usr/libexec/xscreensaver/boids
+   ```
+3. Save this as `~/.local/share/applications/screensavers/boids.desktop`:
+   ```
+   [Desktop Entry]
+   Type=Application
+   Name=Boids
+   Exec=/usr/libexec/xscreensaver/boids --root
+   StartupNotify=false
+   Terminal=false
+   Categories=Screensaver;
+   OnlyShowIn=XFCE;
+   ```
+4. Choose it as the only screensaver:
+   ```
+   xfconf-query -c xfce4-screensaver -n -p /saver/mode -t int -s 2
+   xfconf-query -c xfce4-screensaver -n -p /saver/themes/list -a -t string -s screensavers-boids
+   ```
+5. Turn off other screensavers and lockers, such as XScreenSaver and light-locker, under Session and Startup. Then log out and back in.
+
+Preview it at any time with `xfce4-screensaver-command --activate`, which also locks the screen if locking is on. Set the delay and locking in `xfce4-screensaver-preferences`. In the Power Manager, have the display turn off later than the screensaver starts, or you won't see it.
+
+- Press a key or move the mouse well across the screen to get the password box, as small movements are ignored.
+- The boids pause while the password box is up or the display is off.
+- If you get locked out, run this over SSH: `pkill -x xfce4-screensav; pkill -KILL -x boids`. It unlocks the desktop, which then won't lock until you log in again.
+
+`boids --root` also works with [XScreenSaver](https://www.jwz.org/xscreensaver/). But when the computer is busy, its password box can miss the Shift key and refuse the right password.
 
 ### Config
 Flight parameters are in [`boids.h`](src/c/boids.h), and sizes and colors are at the top of [`main.c`](src/c/main.c).
