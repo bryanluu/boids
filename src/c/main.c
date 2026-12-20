@@ -218,17 +218,15 @@ static Vector3D project(View* view, Vector3D position)
 }
 
 /*
-    Add an arrow pointing along the velocity, shorter if it's flying towards
-    or away from us
+    Add an arrow pointing along the nose, shorter if it's flying towards or away
+    from us
  */
-static void addArrow(Batch* batch, View* view, Vector3D position, Vector3D velocity, double size, SDL_Color color)
+static void addArrow(Batch* batch, View* view, Vector3D position, Vector3D velocity, double nose, double size, SDL_Color color)
 {
     Vector3D here = project(view, position);
-    Vector3D ahead = project(view, add(position, velocity));
-    double moved = hypot(ahead.x - here.x, ahead.y - here.y) + 1e-6;
     double slant = hypot(velocity.x, velocity.y) / (length(velocity) + 1e-6);
-    double ux = (ahead.x - here.x) / moved * size * here.z / 2;
-    double uy = (ahead.y - here.y) / moved * size * here.z / 2;
+    double ux = cos(nose) * size * here.z / 2;
+    double uy = sin(nose) * size * here.z / 2;
     double dx = ux * slant, dy = uy * slant; // half the length, and ux, uy half the width
     double x = here.x, y = here.y;
     int first = batch->vertexCount;
@@ -316,13 +314,13 @@ static int drawFlock(SDL_Renderer* rend, SDL_Texture* arrow, Flock* flock, Boid*
         {
             Boid* boid = order[i];
             double depth = boid->position.z / WORLD_DEPTH;
-            double hue = atan2(boid->hueY, boid->hueX) / TWO_PI + drift;
+            double hue = boid->nose / TWO_PI + drift;
             double brightness = 0.35 + 0.65 * depth;
             brightness += (1 - brightness) * boid->panic;
             if (pass == 0)
                 addTrail(batch, &view, boid->position, boid->trail, BOID_LENGTH * 0.3, wheelColor(hue, brightness, 0.3));
             else
-                addArrow(batch, &view, boid->position, boid->velocity, BOID_LENGTH, wheelColor(hue, brightness, 1));
+                addArrow(batch, &view, boid->position, boid->velocity, boid->nose, BOID_LENGTH, wheelColor(hue, brightness, 1));
         }
         if (predator->active)
         {
@@ -330,7 +328,7 @@ static int drawFlock(SDL_Renderer* rend, SDL_Texture* arrow, Flock* flock, Boid*
             if (pass == 0)
                 addTrail(batch, &view, predator->position, predator->trail, PREDATOR_LENGTH * 0.3, predatorColor);
             else
-                addArrow(batch, &view, predator->position, predator->velocity, PREDATOR_LENGTH, predatorColor);
+                addArrow(batch, &view, predator->position, predator->velocity, predator->nose, PREDATOR_LENGTH, predatorColor);
         }
         ret |= drawBatch(rend, pass ? arrow : NULL, batch);
     }

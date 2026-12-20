@@ -19,15 +19,16 @@
 #define MARGIN 220.0 // margins at which to start turning
 #define TURN_FACTOR 0.25 // how quickly do boids avoid edges?
 #define PROTECTED_RANGE 95.0 // the range at which boids avoid others
-#define AVOID_FACTOR 0.004 // how quickly do boids avoid each other?
+#define AVOID_FACTOR 0.012 // how quickly do boids avoid each other?
 #define VISIBLE_RANGE 340.0 // follow others within this range
 #define MATCHING_FACTOR 0.04 // how quickly boids should follow flock?
 #define CENTERING_FACTOR 0.0004 // how closely do boids follow flock?
-#define FLUTTER_FACTOR 0.12 // how much do boids flutter between depths?
+#define FLUTTER_FACTOR 0.0075 // how much do boids flutter between depths?
 #define SWOOP_FACTOR 0.0004 // how quickly do groups head for a new depth?
 #define SWOOP_DAMPING 0.02 // how quickly does depth speed settle?
 #define SWOOP_PERIOD 24.0 // seconds for a group to go far away and come back
-#define WANDER_FACTOR 0.16 // how much do boids stray from a straight line?
+#define WANDER_FACTOR 0.01 // how much do boids stray from a straight line?
+#define WANDER_TIME 0.75 // seconds for a boid to change its mind about where to stray
 #define BOIDS_PER_GROUP 10 // boids only follow others of their own group
 #define MIN_GROUPS 2
 #define MAX_GROUPS 7
@@ -38,7 +39,8 @@
 #define LOOSE_WANDER 3.0 // how much more do boids stray when their group is loose?
 #define SWITCH_PERIOD 80.0 // seconds a boid stays in a group, on average
 #define SETTLE_TIME 15.0 // seconds before boids first start to swarm
-#define HUE_FACTOR 0.12 // how quickly does a boid's hue follow its heading?
+#define MAX_TURN 0.09 // how sharply can boids turn, in radians?
+#define NOSE_FACTOR 0.15 // how quickly does a boid's nose follow its flight?
 
 // The predator visits now and then, chases the flock, and leaves
 #define PREDATOR_SPEED 10.0
@@ -61,7 +63,8 @@ struct boid
   int group; // which group does it fly with?
   double pace; // how fast is it, compared to others?
   double social; // how much does it follow others?
-  double hueX, hueY; // smoothed heading, which sets the hue
+  Vector3D wander; // which way it's straying, about -1 to 1 each way
+  double nose; // which way it points on screen in radians, which sets its hue
   double panic; // 0 when calm, up to 1 when fleeing
   Vector3D trail[TRAIL_LENGTH]; // newest first
   int next; // next boid in the same grid cell, or -1
@@ -73,6 +76,7 @@ struct predator
 {
   Vector3D position;
   Vector3D velocity;
+  double nose;
   Vector3D trail[TRAIL_LENGTH];
   double timer; // seconds until it arrives, or until it leaves
   int active; // is it on screen?

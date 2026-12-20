@@ -63,8 +63,8 @@ static void placeBoid(Boid* boid, double width)
     boid->velocity.x = speed * cos(heading);
     boid->velocity.y = speed * sin(heading);
     boid->velocity.z = 0;
-    boid->hueX = cos(heading);
-    boid->hueY = sin(heading);
+    boid->nose = heading;
+    zero(&boid->wander);
     boid->panic = 0;
     boid->pace = randomBetween(1 - PACE_SPREAD, 1 + PACE_SPREAD);
     boid->social = randomBetween(1 - SOCIAL_SPREAD, 1 + SOCIAL_SPREAD);
@@ -199,6 +199,39 @@ static void constrainSpeed(Boid* boid)
 }
 
 /*
+    Turn no more than MAX_TURN from the old course, rather than flip around
+ */
+static void constrainTurn(Boid* boid, Vector3D old, double ticks)
+{
+    double vx = boid->velocity.x, vy = boid->velocity.y;
+    double turn = atan2(old.x * vy - old.y * vx, old.x * vx + old.y * vy);
+    double most = MAX_TURN * ticks;
+    if (fabs(turn) <= most)
+        return;
+    double angle = atan2(old.y, old.x) + (turn > 0 ? most : -most);
+    double speed = hypot(vx, vy);
+    boid->velocity.x = speed * cos(angle);
+    boid->velocity.y = speed * sin(angle);
+}
+
+/*
+    Ease the nose towards where this velocity leads on screen. That is not quite
+    the velocity itself, as things also spread out when they come closer
+ */
+static double followNose(double nose, Vector3D position, Vector3D velocity, double width, double ticks)
+{
+    double here = perspective(position.z);
+    double there = perspective(clamp(position.z + velocity.z, 0, WORLD_DEPTH));
+    double x = position.x - width / 2, y = position.y - WORLD_HEIGHT / 2;
+    double dx = (x + velocity.x) * there - x * here;
+    double dy = (y + velocity.y) * there - y * here;
+    double turn = remainder(atan2(dy, dx) - nose, TWO_PI);
+    double most = MAX_TURN * ticks;
+    turn *= 1 - pow(1 - NOSE_FACTOR, ticks);
+    return remainder(nose + clamp(turn, -most, most), TWO_PI);
+}
+
+/*
     Constrain Boid to always stay within the world
  */
 static void constrainPosition(Boid* boid, double width)
@@ -239,7 +272,11 @@ static void flyWithFlock(Flock* flock, Boid* boid, double ticks)
                 if (squared > VISIBLE_RANGE * VISIBLE_RANGE)
                     continue;
                 if (squared < PROTECTED_RANGE * PROTECTED_RANGE)
-                    closeness = add(closeness, diff);
+                {
+                    // push harder the closer it is, from nothing at the edge
+                    double push = 1 - sqrt(squared) / PROTECTED_RANGE;
+                    closeness = add(closeness, multiply(diff, push));
+                }
                 if (other->group != boid->group)
                     continue;
                 avgPosition = add(avgPosition, other->position);
@@ -257,12 +294,16 @@ static void flyWithFlock(Flock* flock, Boid* boid, double ticks)
         avgVelocity = multiply(avgVelocity, 1.0 / neighbors);
         boid->velocity = add(boid->velocity, multiply(sub(avgVelocity, boid->velocity), MATCHING_FACTOR * follow));
         boid->velocity = add(boid->velocity, multiply(sub(avgPosition, boid->position), CENTERING_FACTOR * follow));
-        }
+    }
+}
 
-    double speed = hypot(boid->velocity.x, boid->velocity.y) + 1e-6;
-    double blend = 1 - pow(1 - HUE_FACTOR, ticks);
-    boid->hueX += (boid->velocity.x / speed - boid->hueX) * blend;
-    boid->hueY += (boid->velocity.y / speed - boid->hueY) * blend;
+/*
+    Drift to a new random value, smoothly rather than in jumps
+ */
+static double drift(double value, double keep)
+{
+    // sqrt(3) and sqrt(1 - keep^2) hold the spread at 1, at any frame rate
+    return value * keep + randomBetween(-1, 1) * sqrt(3 * (1 - keep * keep));
 }
 
 /*
@@ -270,12 +311,15 @@ static void flyWithFlock(Flock* flock, Boid* boid, double ticks)
  */
 static void flutter(Flock* flock, Boid* boid, double ticks)
 {
-    double size = sqrt(ticks); // keeps the spread the same at any frame rate
+    double keep = exp(-ticks / (WANDER_TIME * TICKS_PER_SECOND));
     double loose = 1 - flock->groups[boid->group].mood;
     double wander = WANDER_FACTOR * (1 + (LOOSE_WANDER - 1) * loose);
-    boid->velocity.x += randomBetween(-wander, wander) * size;
-    boid->velocity.y += randomBetween(-wander, wander) * size;
-    boid->velocity.z += randomBetween(-FLUTTER_FACTOR, FLUTTER_FACTOR) * size;
+    boid->wander.x = drift(boid->wander.x, keep);
+    boid->wander.y = drift(boid->wander.y, keep);
+    boid->wander.z = drift(boid->wander.z, keep);
+    boid->velocity.x += boid->wander.x * wander * ticks;
+    boid->velocity.y += boid->wander.y * wander * ticks;
+    boid->velocity.z += boid->wander.z * FLUTTER_FACTOR * ticks;
 }
 
 /*
@@ -356,6 +400,7 @@ static void updatePredator(Flock* flock, double seconds, double ticks)
         predator->position.z = WORLD_DEPTH;
         predator->velocity.x = left ? PREDATOR_SPEED : -PREDATOR_SPEED;
         predator->velocity.y = predator->velocity.z = 0;
+        predator->nose = left ? 0 : TWO_PI / 2;
         resetTrail(predator->trail, predator->position);
     }
 
@@ -391,6 +436,7 @@ static void updatePredator(Flock* flock, double seconds, double ticks)
     predator->velocity = multiply(predator->velocity, PREDATOR_SPEED / speed);
     predator->position = add(predator->position, multiply(predator->velocity, ticks));
     predator->position.z = clamp(predator->position.z, 0, WORLD_DEPTH);
+    predator->nose = followNose(predator->nose, predator->position, predator->velocity, flock->width, ticks);
 
     // once its time is up it flies straight on, and is gone when out of sight
     double outX = 600 + sideRoom(flock->width, predator->position.z);
@@ -417,12 +463,14 @@ void updateFlock(Flock* flock, double seconds)
     for (int i = 0; i < flock->count; i++)
     {
         Boid* boid = &flock->boids[i];
+        Vector3D old = boid->velocity;
         flyWithFlock(flock, boid, ticks);
         fleePredator(boid, &flock->predator, ticks);
         avoidEdges(boid, flock->width, ticks);
         flutter(flock, boid, ticks);
         swoop(flock, boid, ticks);
         constrainSpeed(boid);
+        constrainTurn(boid, old, ticks);
     }
     // move only after everyone has decided, so the grid stays correct
     for (int i = 0; i < flock->count; i++)
@@ -430,6 +478,7 @@ void updateFlock(Flock* flock, double seconds)
         Boid* boid = &flock->boids[i];
         boid->position = add(boid->position, multiply(boid->velocity, ticks));
         constrainPosition(boid, flock->width);
+        boid->nose = followNose(boid->nose, boid->position, boid->velocity, flock->width, ticks);
     }
 
     flock->trailTimer += seconds;
