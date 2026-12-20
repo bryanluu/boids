@@ -16,6 +16,7 @@
 #define PALETTE_PERIOD 240.0 // seconds for the colours to drift full circle
 #define STATS_INTERVAL 5.0
 #define REFRESH_FRAMES 10000 // frames between rebuilds of the renderer, see below
+#define SLOW_PRESENT 0.25 // seconds to show a frame that mean the display is asleep
 #define ARROW_SIZE 64 // pixels in the picture of a boid
 #define HAWK_SIZE 160 // pixels in the picture of the predator
 #define TWO_PI 6.283185307179586
@@ -497,7 +498,7 @@ int main(int argc, char* argv[])
     double frame = 1.0 / options.fps;
     double start = now(), last = start, deadline = start;
     double statsStart = start, statsCpu = cpuSeconds(), work = 0, worst = 0, longest = 0;
-    int frames = 0, sinceRefresh = 0, close = 0, status = 0;
+    int frames = 0, sinceRefresh = 0, slowFrames = 0, close = 0, status = 0;
 
     // animation loop
     while (!close)
@@ -523,7 +524,7 @@ int main(int argc, char* argv[])
 
         if (!options.software && ++sinceRefresh >= REFRESH_FRAMES)
         {
-            sinceRefresh = 0;
+            sinceRefresh = slowFrames = 0;
             if (openRenderer(win, options.software, &rend, &pictures))
             {
                 status = 1;
@@ -568,9 +569,17 @@ int main(int argc, char* argv[])
                 fprintf(stderr, "boids: can't save the screenshot: %s\n", SDL_GetError());
             }
         }
+        double shown = now();
         SDL_RenderPresent(rend);
-
         double time = now();
+
+        // While the display sleeps, waiting for it allows only a frame a second,
+        // which looks very slow over remote desktop. So stop waiting, until the
+        // renderer is next rebuilt. One slow frame may just be us being paused.
+        slowFrames = time - shown > SLOW_PRESENT ? slowFrames + 1 : 0;
+        if (slowFrames == 2)
+            SDL_RenderSetVSync(rend, 0);
+
         if (options.stats && time - statsStart >= STATS_INTERVAL)
         {
             double cpu = cpuSeconds();
