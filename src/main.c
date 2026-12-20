@@ -6,6 +6,7 @@
 #include <sys/resource.h>
 #include <time.h>
 #include "boids.h"
+#include "wake.h"
 
 #define WINDOW_WIDTH 1280 // size of the preview window
 #define WINDOW_HEIGHT 720
@@ -448,6 +449,7 @@ int main(int argc, char* argv[])
         // Die at once when told to stop. SDL would wait for the next event, but
         // the window may be gone by then, and drawing in it can block forever.
         SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+        resumeOnWake();
     }
 
     // returns zero on success else non-zero
