@@ -53,4 +53,4 @@ Preview it at any time with `xfce4-screensaver-command --activate`, which also l
 `boids --root` also works with [XScreenSaver](https://www.jwz.org/xscreensaver/). But when the computer is busy, its password box can miss the Shift key and refuse the right password.
 
 ## Config
-Flight parameters are in [`boids.h`](src/c/boids.h), and sizes and colors are at the top of [`main.c`](src/c/main.c).
+Flight parameters are in [`boids.h`](src/boids.h), and sizes and colors are at the top of [`main.c`](src/main.c).

@@ -1,6 +1,6 @@
 # A simple Makefile for compiling small SDL projects
 
-S_DIR=src/c
+S_DIR=src
 B_DIR=bin
 PREFIX ?= $(HOME)/.local
 
