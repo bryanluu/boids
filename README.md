@@ -1,7 +1,7 @@
 # boids
 This project simulates a flock of 'boids', or digital birds (or fish). Inspired by this [Boids lab](https://people.ece.cornell.edu/land/courses/ece4760/labs/s2021/Boids/Boids.html) from Cornell University.
 
-![A flock of colorful arrows forming swarms, and a red predator scattering them](docs/boids.gif)
+![A flock of colorful arrows forming swarms, and a red hawk scattering them](docs/boids.gif)
 
 It is written in C with SDL, and runs in a window, full screen, or as a screensaver on Linux.
 
@@ -37,7 +37,7 @@ It was tested on a 2009 iMac with a Core 2 Duo, 4 GB of memory and a GeForce 940
 - Press `F` to toggle full screen, and `Esc` or `Q` to quit
 - `bin/boids --help` lists the options, such as `--count 60`, `--fps 30` or `--trails`
 
-A boid's color shows its bearing, so boids flying the same way match, and a flock shimmers as it turns. Groups swoop towards and away from the screen, and nearer ones look bigger, brighter and faster. Each boid has its own pace and sociability, and groups drift between swarming and scattering, so flocks keep forming and dissolving. Every minute or so a red predator comes by and scatters them.
+A boid's color shows its bearing, so boids flying the same way match, and a flock shimmers as it turns. Groups swoop towards and away from the screen, and nearer ones look bigger, brighter and faster. Each boid has its own pace and sociability, and groups drift between swarming and scattering, so flocks keep forming and dissolving. Every minute or so a red hawk comes by and scatters them.
 
 ## Screensaver
 These steps are for the Xfce desktop on X11. See [where it runs](#where-it-runs).

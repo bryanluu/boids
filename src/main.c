@@ -12,11 +12,12 @@
 #define DEFAULT_BOIDS 120
 #define DEFAULT_FPS 60
 #define BOID_LENGTH 105.0 // world units, for a boid right at the screen
-#define PREDATOR_LENGTH 210.0
+#define PREDATOR_LENGTH 270.0
 #define PALETTE_PERIOD 240.0 // seconds for the colours to drift full circle
 #define STATS_INTERVAL 5.0
 #define REFRESH_FRAMES 10000 // frames between rebuilds of the renderer, see below
-#define ARROW_SIZE 64 // pixels in the arrow texture
+#define ARROW_SIZE 64 // pixels in the picture of a boid
+#define HAWK_SIZE 160 // pixels in the picture of the predator
 #define TWO_PI 6.283185307179586
 
 struct options
@@ -153,32 +154,72 @@ static SDL_Color wheelColor(double hue, double brightness, double alpha)
 }
 
 /*
-    Draw a smooth white arrow once, to be tinted and reused for every boid
+    Is this point in the arrow? u goes from tail to nose and v out from the
+    middle, as the shape is the same on both sides
  */
-static SDL_Texture* makeArrow(SDL_Renderer* rend)
+static int inArrow(double u, double v)
 {
-    SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, ARROW_SIZE, ARROW_SIZE, 32, SDL_PIXELFORMAT_RGBA32);
-    if (!surface)
-        return NULL;
-    for (int y = 0; y < ARROW_SIZE; y++)
+    double edge = 0.36 * (0.95 - u) / 0.9; // wide at the tail, pointed at the nose
+    double notch = 0.05 + 0.27 * (1 - v / 0.36); // cut out of the tail
+    return v < edge && u > notch;
+}
+
+/*
+    Is this point in the hawk? Same directions as the arrow
+ */
+static int inHawk(double u, double v)
+{
+    // one side of its outline, from beak to tail
+    static const double outline[][2] = {
+        {0.97, 0}, {0.90, 0.035}, {0.80, 0.045}, {0.74, 0.10}, {0.76, 0.23}, {0.69, 0.33}, {0.36, 0.49},
+        {0.47, 0.33}, {0.45, 0.22}, {0.49, 0.11}, {0.40, 0.055}, {0.25, 0.04}, {0.05, 0.13}, {0.10, 0}};
+    int corners = sizeof(outline) / sizeof(outline[0]);
+    int inside = 0;
+    // count the edges crossed on the way out of the shape
+    for (int i = 0, j = corners - 1; i < corners; j = i++)
     {
-        Uint8* row = (Uint8*)surface->pixels + y * surface->pitch;
-        for (int x = 0; x < ARROW_SIZE; x++)
+        const double *a = outline[i], *b = outline[j];
+        if ((a[1] > v) != (b[1] > v) && u < a[0] + (b[0] - a[0]) * (v - a[1]) / (b[1] - a[1]))
+            inside = !inside;
+    }
+    return inside;
+}
+
+/*
+    Draw a smooth white shape in a square of the surface
+ */
+static void drawShape(SDL_Surface* surface, int left, int size, int (*inShape)(double u, double v))
+{
+    for (int y = 0; y < size; y++)
+    {
+        Uint8* row = (Uint8*)surface->pixels + y * surface->pitch + 4 * left;
+        for (int x = 0; x < size; x++)
         {
-            // count how many of 8x8 points within the pixel are in the arrow
+            // count how many of 8x8 points within the pixel are in the shape
             int inside = 0;
             for (int s = 0; s < 64; s++)
             {
-                double u = (x + (s % 8 + 0.5) / 8) / ARROW_SIZE;
-                double v = fabs((y + (s / 8 + 0.5) / 8) / ARROW_SIZE - 0.5);
-                double edge = 0.36 * (0.95 - u) / 0.9; // wide at the tail, pointed at the nose
-                double notch = 0.05 + 0.27 * (1 - v / 0.36); // cut out of the tail
-                inside += v < edge && u > notch;
+                double u = (x + (s % 8 + 0.5) / 8) / size;
+                double v = fabs((y + (s / 8 + 0.5) / 8) / size - 0.5);
+                inside += inShape(u, v);
             }
             row[4 * x] = row[4 * x + 1] = row[4 * x + 2] = 255;
             row[4 * x + 3] = (Uint8)(inside * 255 / 64);
         }
     }
+}
+
+/*
+    Draw the arrow and the hawk once, side by side, to be tinted and reused.
+    Sharing a texture lets everything be drawn in one go, in order of depth
+ */
+static SDL_Texture* drawPictures(SDL_Renderer* rend)
+{
+    SDL_Surface* surface = SDL_CreateRGBSurfaceWithFormat(0, ARROW_SIZE + HAWK_SIZE, HAWK_SIZE, 32, SDL_PIXELFORMAT_RGBA32);
+    if (!surface)
+        return NULL;
+    drawShape(surface, 0, ARROW_SIZE, inArrow);
+    drawShape(surface, ARROW_SIZE, HAWK_SIZE, inHawk);
     SDL_Texture* texture = SDL_CreateTextureFromSurface(rend, surface);
     SDL_FreeSurface(surface);
     if (texture)
@@ -218,10 +259,10 @@ static Vector3D project(View* view, Vector3D position)
 }
 
 /*
-    Add an arrow pointing along the nose, shorter if it's flying towards or away
-    from us
+    Add an arrow or a hawk pointing along the nose, shorter if it's flying
+    towards or away from us
  */
-static void addArrow(Batch* batch, View* view, Vector3D position, Vector3D velocity, double nose, double size, SDL_Color color)
+static void addFlyer(Batch* batch, View* view, Vector3D position, Vector3D velocity, double nose, double size, int hawk, SDL_Color color)
 {
     Vector3D here = project(view, position);
     double slant = hypot(velocity.x, velocity.y) / (length(velocity) + 1e-6);
@@ -229,11 +270,15 @@ static void addArrow(Batch* batch, View* view, Vector3D position, Vector3D veloc
     double uy = sin(nose) * size * here.z / 2;
     double dx = ux * slant, dy = uy * slant; // half the length, and ux, uy half the width
     double x = here.x, y = here.y;
+    // where its picture is in the texture
+    double split = ARROW_SIZE / (double)(ARROW_SIZE + HAWK_SIZE);
+    double left = hawk ? split : 0, right = hawk ? 1 : split;
+    double bottom = hawk ? 1 : ARROW_SIZE / (double)HAWK_SIZE;
     int first = batch->vertexCount;
-    addVertex(batch, x - dx + uy, y - dy - ux, color, 0, 0);
-    addVertex(batch, x + dx + uy, y + dy - ux, color, 1, 0);
-    addVertex(batch, x - dx - uy, y - dy + ux, color, 0, 1);
-    addVertex(batch, x + dx - uy, y + dy + ux, color, 1, 1);
+    addVertex(batch, x - dx + uy, y - dy - ux, color, left, 0);
+    addVertex(batch, x + dx + uy, y + dy - ux, color, right, 0);
+    addVertex(batch, x - dx - uy, y - dy + ux, color, left, bottom);
+    addVertex(batch, x + dx - uy, y + dy + ux, color, right, bottom);
     addQuad(batch, first, first + 1, first + 2, first + 3);
 }
 
@@ -292,12 +337,12 @@ static int drawBatch(SDL_Renderer* rend, SDL_Texture* texture, Batch* batch)
 /*
     Draw one frame. Returns zero on success else non-zero
  */
-static int drawFlock(SDL_Renderer* rend, SDL_Texture* arrow, Flock* flock, Boid** order, Batch* batch, int trails, double scale)
+static int drawFlock(SDL_Renderer* rend, SDL_Texture* pictures, Flock* flock, Boid** order, Batch* batch, int trails, double scale)
 {
     View view = {flock->width, scale};
     double drift = flock->time / PALETTE_PERIOD;
     Predator* predator = &flock->predator;
-    SDL_Color predatorColor = {255, 96, 64, 255};
+    SDL_Color predatorColor = {255, 56, 48, 255};
     int ret = 0;
 
     SDL_SetRenderDrawBlendMode(rend, SDL_BLENDMODE_BLEND); // trails need this to fade
@@ -320,7 +365,7 @@ static int drawFlock(SDL_Renderer* rend, SDL_Texture* arrow, Flock* flock, Boid*
             if (pass == 0)
                 addTrail(batch, &view, boid->position, boid->trail, BOID_LENGTH * 0.3, wheelColor(hue, brightness, 0.3));
             else
-                addArrow(batch, &view, boid->position, boid->velocity, boid->nose, BOID_LENGTH, wheelColor(hue, brightness, 1));
+                addFlyer(batch, &view, boid->position, boid->velocity, boid->nose, BOID_LENGTH, 0, wheelColor(hue, brightness, 1));
         }
         if (predator->active)
         {
@@ -328,9 +373,9 @@ static int drawFlock(SDL_Renderer* rend, SDL_Texture* arrow, Flock* flock, Boid*
             if (pass == 0)
                 addTrail(batch, &view, predator->position, predator->trail, PREDATOR_LENGTH * 0.3, predatorColor);
             else
-                addArrow(batch, &view, predator->position, predator->velocity, predator->nose, PREDATOR_LENGTH, predatorColor);
+                addFlyer(batch, &view, predator->position, predator->velocity, predator->nose, PREDATOR_LENGTH, 1, predatorColor);
         }
-        ret |= drawBatch(rend, pass ? arrow : NULL, batch);
+        ret |= drawBatch(rend, pass ? pictures : NULL, batch);
     }
     return ret;
 }
@@ -351,13 +396,13 @@ static int saveScreenshot(SDL_Renderer* rend, int width, int height, const char*
     Some graphics drivers (nouveau, at least) get a little slower with every
     frame drawn, so this is also called now and then to start afresh.
  */
-static int openRenderer(SDL_Window* win, int software, SDL_Renderer** rend, SDL_Texture** arrow)
+static int openRenderer(SDL_Window* win, int software, SDL_Renderer** rend, SDL_Texture** pictures)
 {
-    if (*arrow)
-        SDL_DestroyTexture(*arrow);
+    if (*pictures)
+        SDL_DestroyTexture(*pictures);
     if (*rend)
         SDL_DestroyRenderer(*rend);
-    *arrow = NULL;
+    *pictures = NULL;
     *rend = NULL;
 
     // prefer the graphics card, but carry on without it
@@ -366,8 +411,8 @@ static int openRenderer(SDL_Window* win, int software, SDL_Renderer** rend, SDL_
     if (!*rend)
         *rend = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
     if (*rend)
-        *arrow = makeArrow(*rend);
-    return !*arrow;
+        *pictures = drawPictures(*rend);
+    return !*pictures;
 }
 
 static double now(void)
@@ -418,8 +463,8 @@ int main(int argc, char* argv[])
         return fail("can't open a window");
 
     SDL_Renderer* rend = NULL;
-    SDL_Texture* arrow = NULL;
-    if (openRenderer(win, options.software, &rend, &arrow))
+    SDL_Texture* pictures = NULL;
+    if (openRenderer(win, options.software, &rend, &pictures))
         return fail("can't draw in the window");
 
     int width, height;
@@ -479,7 +524,7 @@ int main(int argc, char* argv[])
         if (!options.software && ++sinceRefresh >= REFRESH_FRAMES)
         {
             sinceRefresh = 0;
-            if (openRenderer(win, options.software, &rend, &arrow))
+            if (openRenderer(win, options.software, &rend, &pictures))
             {
                 status = 1;
                 fprintf(stderr, "boids: can't draw again: %s\n", SDL_GetError());
@@ -502,7 +547,7 @@ int main(int argc, char* argv[])
         if (step > longest)
             longest = step;
         updateFlock(&flock, step > 0.1 ? 0.1 : step); // don't jump after a pause
-        if (drawFlock(rend, arrow, &flock, order, &batch, options.trails, height / WORLD_HEIGHT))
+        if (drawFlock(rend, pictures, &flock, order, &batch, options.trails, height / WORLD_HEIGHT))
         {
             status = 1;
             fprintf(stderr, "boids: can't draw: %s\n", SDL_GetError());
@@ -553,7 +598,7 @@ int main(int argc, char* argv[])
     free(order);
     free(batch.vertices);
     free(batch.indices);
-    SDL_DestroyTexture(arrow);
+    SDL_DestroyTexture(pictures);
     SDL_DestroyRenderer(rend);
     SDL_DestroyWindow(win);
     SDL_Quit();
