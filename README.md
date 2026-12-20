@@ -37,3 +37,6 @@ To uninstall, choose another screensaver, then run `make uninstall` and the `sud
 
 ## Config
 Flight parameters are in [`boids.h`](src/boids.h), and sizes and colors are at the top of [`main.c`](src/main.c).
+
+## License
+[MIT](LICENSE)
