@@ -23,14 +23,14 @@ It was tested on a 2009 iMac with a Core 2 Duo, 4 GB of memory and a GeForce 940
 
 ## Dependencies
 - `clang` or `gcc`, and `make`
-- SDL 2.0.18 or newer
+- SDL 2.0.18 or newer, and the X11 libraries `libX11` and `libXext`
 - For the screensaver, [xfce4-screensaver](https://docs.xfce.org/apps/xfce4-screensaver/start) 4.16 or newer
 
 | | Install with |
 |---|---|
-| Mint, Ubuntu, Debian | `sudo apt install build-essential libsdl2-dev xfce4-screensaver` |
-| Fedora | `sudo dnf install gcc make SDL2-devel xfce4-screensaver` |
-| Arch, Manjaro | `sudo pacman -S base-devel sdl2-compat xfce4-screensaver` |
+| Mint, Ubuntu, Debian | `sudo apt install build-essential libsdl2-dev libxext-dev xfce4-screensaver` |
+| Fedora | `sudo dnf install gcc make SDL2-devel libXext-devel xfce4-screensaver` |
+| Arch, Manjaro | `sudo pacman -S base-devel sdl2-compat libxext xfce4-screensaver` |
 
 ## Run
 - Run `make` at the root, then `bin/boids` to open a window

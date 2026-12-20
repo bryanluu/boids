@@ -15,13 +15,13 @@ CC := $(shell command -v clang >/dev/null 2>&1 && echo clang || echo gcc)
 
 # set the compiler flags
 CFLAGS := `sdl2-config --cflags` -O2 -g --std=gnu99 -Wall -Wextra
-LIBS := `sdl2-config --libs` -lm
+LIBS := `sdl2-config --libs` -lm -lX11 -lXext
 
 # add header files here
-HDRS := $(S_DIR)/boids.h $(S_DIR)/vector.h
+HDRS := $(S_DIR)/boids.h $(S_DIR)/vector.h $(S_DIR)/wake.h
 
 # add source files here
-SRCS := $(S_DIR)/main.c $(S_DIR)/boids.c $(S_DIR)/vector.c
+SRCS := $(S_DIR)/main.c $(S_DIR)/boids.c $(S_DIR)/vector.c $(S_DIR)/wake.c
 
 # generate names of object files
 OBJS := $(SRCS:$(S_DIR)/%.c=$(B_DIR)/%.o)
