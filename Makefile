@@ -4,6 +4,12 @@ S_DIR=src
 B_DIR=bin
 PREFIX ?= $(HOME)/.local
 
+# where the screensaver menu entry goes
+ENTRY_DIR=$(PREFIX)/share/applications/screensavers
+
+# xfce4-screensaver only runs programs from a few folders, such as this one
+SAVER_LINK=/usr/libexec/xscreensaver/boids
+
 # set the compiler: clang if there is one, else gcc
 CC := $(shell command -v clang >/dev/null 2>&1 && echo clang || echo gcc)
 
@@ -37,12 +43,17 @@ $(B_DIR)/%.o: $(S_DIR)/%.c $(HDRS) Makefile | $(B_DIR)
 $(B_DIR):
 	mkdir -p $@
 
-# recipe to install for the current user
+# recipe to install for the current user, as a program and a screensaver
 install: all
 	install -D $(B_DIR)/$(EXEC) $(PREFIX)/bin/$(EXEC)
+	install -D -m 644 $(S_DIR)/$(EXEC).desktop $(ENTRY_DIR)/$(EXEC).desktop
+	@test -x $(SAVER_LINK) || printf '%s\n' "To use it as a screensaver, run this once:" \
+		"  sudo mkdir -p $(dir $(SAVER_LINK)) && sudo ln -sfn $(abspath $(PREFIX))/bin/$(EXEC) $(SAVER_LINK)"
 
 uninstall:
-	rm -f $(PREFIX)/bin/$(EXEC)
+	rm -f $(PREFIX)/bin/$(EXEC) $(ENTRY_DIR)/$(EXEC).desktop
+	@test ! -L $(SAVER_LINK) || printf '%s\n' "To remove the screensaver link too, run:" \
+		"  sudo rm $(SAVER_LINK)"
 
 # recipe to clean the workspace
 clean:

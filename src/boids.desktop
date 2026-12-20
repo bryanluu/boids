@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Boids
+Comment=Colorful flocks that form and dissolve
+Exec=/usr/libexec/xscreensaver/boids --root
+StartupNotify=false
+Terminal=false
+Categories=Screensaver;
+OnlyShowIn=XFCE;

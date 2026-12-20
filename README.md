@@ -20,37 +20,20 @@ A boid's color shows its bearing, so boids flying the same way match, and a floc
 ## Screensaver
 These steps are for the Xfce desktop, and were tested on Linux Mint 22.3 with xfce4-screensaver 4.18.
 
-1. Run `make install` to copy the program to `~/.local/bin`
-2. Link it into a folder that xfce4-screensaver runs programs from, as it ignores all others:
-   ```
-   sudo mkdir -p /usr/libexec/xscreensaver
-   sudo ln -s ~/.local/bin/boids /usr/libexec/xscreensaver/boids
-   ```
-3. Save this as `~/.local/share/applications/screensavers/boids.desktop`:
-   ```
-   [Desktop Entry]
-   Type=Application
-   Name=Boids
-   Exec=/usr/libexec/xscreensaver/boids --root
-   StartupNotify=false
-   Terminal=false
-   Categories=Screensaver;
-   OnlyShowIn=XFCE;
-   ```
-4. Choose it as the only screensaver:
-   ```
-   xfconf-query -c xfce4-screensaver -n -p /saver/mode -t int -s 2
-   xfconf-query -c xfce4-screensaver -n -p /saver/themes/list -a -t string -s screensavers-boids
-   ```
-5. Turn off other screensavers and lockers, such as XScreenSaver and light-locker, under Session and Startup. Then log out and back in.
+1. Run `make install`, which copies the program to `~/.local/bin` and adds "Boids" to the screensaver list
+2. Run the `sudo` command it prints, once. xfce4-screensaver only runs programs from a few system folders, so this links to Boids from one of them
+3. Choose "Boids" in `xfce4-screensaver-preferences`
+4. Turn off other screensavers and lockers, such as XScreenSaver and light-locker, under Session and Startup. Then log out and back in.
 
-Preview it at any time with `xfce4-screensaver-command --activate`, which also locks the screen if locking is on. Set the delay and locking in `xfce4-screensaver-preferences`. In the Power Manager, have the display turn off later than the screensaver starts, or you won't see it.
+Preview it at any time with `xfce4-screensaver-command --activate`, which also locks the screen if locking is on. The delay and locking are in the preferences too. In the Power Manager, have the display turn off later than the screensaver starts, or you won't see it.
 
 - Press a key or move the mouse well across the screen to get the password box, as small movements are ignored.
 - The boids pause while the password box is up or the display is off.
 - If you get locked out, run this over SSH: `pkill -x xfce4-screensav; pkill -KILL -x boids`. It unlocks the desktop, which then won't lock until you log in again.
 
 `boids --root` also works with [XScreenSaver](https://www.jwz.org/xscreensaver/). But when the computer is busy, its password box can miss the Shift key and refuse the right password.
+
+To uninstall, choose another screensaver, then run `make uninstall` and the `sudo` command it prints.
 
 ## Config
 Flight parameters are in [`boids.h`](src/boids.h), and sizes and colors are at the top of [`main.c`](src/main.c).
