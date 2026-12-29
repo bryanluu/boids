@@ -402,7 +402,13 @@ static int openRenderer(SDL_Window* win, int software, SDL_Renderer** rend, SDL_
 {
     // prefer the graphics card, but carry on without it
     if (!software)
+    {
+        // With nouveau, starting with OpenGL sometimes sends the graphics card
+        // broken commands, which garbles every screen. That hasn't been seen with
+        // OpenGL ES. SDL uses another driver if this one doesn't work.
+        SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles2");
         *rend = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    }
     if (!*rend)
         *rend = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
     if (*rend)
