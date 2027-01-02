@@ -23,7 +23,8 @@ unsigned long openInside(unsigned long parent)
     if (!display || !XGetWindowAttributes(display, parent, &at))
         return 0;
     XSelectInput(display, parent, StructureNotifyMask);
-    inside = XCreateWindow(display, parent, 0, 0, at.width, at.height, 0, CopyFromParent, InputOutput, CopyFromParent, 0, NULL);
+    XSetWindowAttributes black = {.background_pixel = 0}; // until the first frame, rather than what was there before
+    inside = XCreateWindow(display, parent, 0, 0, at.width, at.height, 0, CopyFromParent, InputOutput, CopyFromParent, CWBackPixel, &black);
     XLowerWindow(display, inside); // stay below a password box
     // let the mouse through, so the screensaver notices it
     XShapeCombineRectangles(display, inside, ShapeInput, 0, 0, NULL, 0, ShapeSet, Unsorted);
