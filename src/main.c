@@ -3,9 +3,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <time.h>
 #include "boids.h"
+#include "check.h"
 #include "wake.h"
 #include "window.h"
 
@@ -19,6 +21,11 @@
 #define STATS_INTERVAL 5.0
 #define VSYNC_FRAMES 10000 // frames before waiting for the display again, see below
 #define SLOW_PRESENT 0.25 // seconds to show a frame that mean the display is asleep
+#define CHECKED_START 120 // frames to check at first, each one
+#define CHECK_INTERVAL 1.0 // seconds between checks after that
+#define MAX_RESTARTS 3 // before drawing on the CPU instead
+#define RESTARTS_FORGOTTEN 60.0 // seconds of good pictures that make up for earlier restarts
+#define SOFTWARE_FPS 30 // at most, when that happens
 #define ARROW_SIZE 64 // pixels in the picture of a boid
 #define HAWK_SIZE 160 // pixels in the picture of the predator
 #define TWO_PI 6.283185307179586
@@ -404,8 +411,8 @@ static int openRenderer(SDL_Window* win, int software, SDL_Renderer** rend, SDL_
     if (!software)
     {
         // With nouveau, starting with OpenGL sometimes sends the graphics card
-        // broken commands, which garbles every screen. That hasn't been seen with
-        // OpenGL ES. SDL uses another driver if this one doesn't work.
+        // broken commands, which garbles the screens. OpenGL ES may do so less often.
+        // SDL uses another driver if this one doesn't work. See check.c too.
         SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles2");
         *rend = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     }
@@ -437,14 +444,24 @@ static int fail(const char* what)
 
 int main(int argc, char* argv[])
 {
+    prctl(PR_SET_NAME, "boids"); // it's "exe" after a restart, which pkill wouldn't find
     Options options = readOptions(argc, argv);
+    int restarts = timesRestarted();
+    if (restarts >= MAX_RESTARTS && !options.software)
+    {
+        options.software = 1;
+        if (options.fps > SOFTWARE_FPS)
+            options.fps = SOFTWARE_FPS;
+    }
 
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1"); // SDL blocks screensavers otherwise
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
+    if (options.software)
+        SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0"); // or SDL shows the picture with OpenGL
     if (options.window)
     {
         SDL_SetHint(SDL_HINT_VIDEODRIVER, "x11");
-        SDL_SetHint(SDL_HINT_VIDEO_FOREIGN_WINDOW_OPENGL, "1");
+        SDL_SetHint(SDL_HINT_VIDEO_FOREIGN_WINDOW_OPENGL, options.software ? "0" : "1");
         // Die at once when told to stop. SDL would wait for the next event, but
         // the window may be gone by then, and drawing in it can block forever.
         SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
@@ -504,6 +521,13 @@ int main(int argc, char* argv[])
     double statsStart = start, statsCpu = cpuSeconds(), work = 0, worst = 0, longest = 0;
     int frames = 0, unsynced = 0, slowFrames = 0, close = 0, status = 0;
 
+    SDL_RendererInfo used;
+    int checking = !SDL_GetRendererInfo(rend, &used) && !(used.flags & SDL_RENDERER_SOFTWARE);
+    int checks = 0, wrong = 0;
+    double lastCheck = 0;
+    // the middle of the arrow
+    SDL_FPoint white = {0.6f * ARROW_SIZE / (ARROW_SIZE + HAWK_SIZE), 0.5f * ARROW_SIZE / HAWK_SIZE};
+
     // animation loop
     while (!close)
     {
@@ -542,6 +566,16 @@ int main(int argc, char* argv[])
         if (step > longest)
             longest = step;
         updateFlock(&flock, step > 0.1 ? 0.1 : step); // don't jump after a pause
+        if (checking && (checks < CHECKED_START || begin - lastCheck >= CHECK_INTERVAL))
+        {
+            checks++;
+            lastCheck = begin;
+            if (pictureIsWrong(rend, pictures, white))
+            {
+                wrong = 1; // so don't show it
+                break;
+            }
+        }
         if (drawFlock(rend, pictures, &flock, order, &batch, options.trails, height / WORLD_HEIGHT))
         {
             status = 1;
@@ -603,6 +637,14 @@ int main(int argc, char* argv[])
             deadline = time;
         else
             SDL_Delay((Uint32)(1000 * (deadline - time)));
+    }
+
+    if (wrong)
+    {
+        restarts = now() - start >= RESTARTS_FORGOTTEN ? 1 : restarts + 1;
+        fprintf(stderr, "boids: the picture is wrong, so starting again%s\n", restarts >= MAX_RESTARTS ? ", on the CPU" : "");
+        restart(argv, restarts);
+        status = 1;
     }
 
     freeFlock(&flock);

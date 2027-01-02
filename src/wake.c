@@ -2,8 +2,11 @@
 #include <X11/extensions/dpms.h>
 #include <signal.h>
 #include <sys/prctl.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include "wake.h"
+
+static pid_t helper;
 
 /*
     Carry on when the display wakes up.
@@ -16,7 +19,8 @@
 void resumeOnWake(void)
 {
     pid_t parent = getpid();
-    if (fork() != 0)
+    helper = fork();
+    if (helper != 0)
         return; // the parent, or it failed and we do without
 
     prctl(PR_SET_PDEATHSIG, SIGKILL);
@@ -46,4 +50,17 @@ void resumeOnWake(void)
         }
         sleep(1);
     }
+}
+
+/*
+    End the second process, before starting the program again
+ */
+void stopResuming(void)
+{
+    if (helper > 0)
+    {
+        kill(helper, SIGKILL);
+        waitpid(helper, NULL, 0);
+    }
+    helper = 0;
 }
