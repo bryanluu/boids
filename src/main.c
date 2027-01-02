@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <time.h>
 #include "boids.h"
@@ -443,6 +444,7 @@ static int fail(const char* what)
 
 int main(int argc, char* argv[])
 {
+    prctl(PR_SET_NAME, "boids"); // it's "exe" after a restart, which pkill wouldn't find
     Options options = readOptions(argc, argv);
     int restarts = timesRestarted();
     if (restarts >= MAX_RESTARTS && !options.software)
@@ -454,10 +456,12 @@ int main(int argc, char* argv[])
 
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1"); // SDL blocks screensavers otherwise
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
+    if (options.software)
+        SDL_SetHint(SDL_HINT_FRAMEBUFFER_ACCELERATION, "0"); // or SDL shows the picture with OpenGL
     if (options.window)
     {
         SDL_SetHint(SDL_HINT_VIDEODRIVER, "x11");
-        SDL_SetHint(SDL_HINT_VIDEO_FOREIGN_WINDOW_OPENGL, "1");
+        SDL_SetHint(SDL_HINT_VIDEO_FOREIGN_WINDOW_OPENGL, options.software ? "0" : "1");
         // Die at once when told to stop. SDL would wait for the next event, but
         // the window may be gone by then, and drawing in it can block forever.
         SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
